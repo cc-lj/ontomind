@@ -1,0 +1,163 @@
+# =============================================================
+# OntoMind Platform - Docker Ignore
+# Target: Linux x86_64 + Ubuntu 24.04
+# =============================================================
+
+# ---- Version Control ----
+.git
+.gitignore
+.github
+# 嵌套的版本控制/工具配置（上面的 .git/.github 只匹配 context 根，不匹配子目录里的仓库/CI 文件）
+**/.git
+**/.github
+**/.gitattributes
+**/.cargo
+**/.config
+
+# ---- IDE & Editor ----
+.idea
+.vscode
+*.iml
+*.ipr
+*.iws
+.project
+.classpath
+.settings
+*.swp
+*.swo
+*~
+.codebuddy
+.workbuddy
+.claude
+
+# ---- Build Artifacts ----
+**/target/
+**/node_modules/
+**/dist/
+**/build/
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+**/*.egg-info/
+**/*.egg
+**/*.class
+
+# ---- Runtime Data (EXCLUDE from image) ----
+**/storage/
+!ontomind-mcp/src/storage/
+!ontomind-ray/src/storage/
+**/uploads/
+**/logs/
+**/*.log
+*.log
+spring.log*
+server.log
+agent.log
+frontend.log
+
+# ---- Environment & Secrets (EXCLUDE from image) ----
+**/.env
+**/.env.*
+**/*.pem
+**/*.key
+docker/.env
+
+# ---- Database & Persistence (EXCLUDE from image) ----
+**/*.db
+**/*.sqlite
+**/tdb2/
+
+# ---- Documentation ----
+*.md
+!README.md
+docs/
+!docs/hermes-skill/
+!docs/hermes-skill/ontomind-kb/
+!docs/hermes-skill/ontomind-kb/**
+
+# ---- Docker Files (prevent recursive builds) ----
+**/Dockerfile*
+**/docker-compose*
+**/.dockerignore
+
+# ---- Test Files ----
+**/test/
+**/tests/
+**/__tests__/
+**/*.test.*
+**/*.spec.*
+**/coverage/
+**/.pytest_cache/
+**/.coverage
+**/htmlcov/
+
+# ---- Unnecessary large dirs in hermes-agent-main (build-time only, NOT runtime) ----
+# Excludes ~99MB: tests(35M) + website(27M) + infographic(14M) + apps(23M) = 99MB
+**/website/
+**/infographic/
+# apps/ contains bootstrap-installer + desktop — not needed at runtime
+**/apps/bootstrap-installer/
+**/apps/desktop/
+
+# 整个 vendored 源码副本（gitignored、未被跟踪；运行时走 lib/ 预编译 wheel，
+# src/ontomind_agent 只以 subprocess 调 hermes_cli.main，从不 import 此目录）。
+# COPY ontomind-agent/src/ 会把 ~165MB 死重拷进镜像（排除 tests/website 后仍 ~50-60MB），
+# 属多余中间产物，非「最新代码」，直接整体排除。
+ontomind-agent/src/hermes-agent-main/
+
+# ---- OS-Specific Files ----
+.DS_Store
+Thumbs.db
+Desktop.ini
+ehthumbs.db
+
+# ---- Temporary Files ----
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*~
+
+# ---- Debug Files ----
+**/*_debug.txt
+**/debug*.log
+
+# ---- Misc ----
+LICENSE
+
+# ---- Deploy / Build Cache / Dev Data (keep out of build context) ----
+ontomind-deploy/
+ontomind-deploy-arm64/
+docker/data/
+docker/data-dev/
+
+# ---- OxiRS 源码 (oxirs-src ~170MB / 6548 文件) ----
+# compose 构建用 Dockerfile.prebuilt（预编译二进制 ontomind-agent/lib/oxirs/），不需要源码；
+# 全量源码重建走 docker/oxirs/build.sh --rebuild 与 docker/arm64/build.sh，
+# 二者已改用独立 context（ontomind-agent/lib/oxirs-src），故此处直接排除。
+ontomind-agent/lib/oxirs-src/
+
+# ---- Build-cache (JRE/JDK + RMLMapper JAR, 共 ~434MB) ----
+# Dockerfile.knowledge 已删除，compose 里无任何服务再用它：server 用 ontomind-server/rmlmapper/ 自己的拷贝
+# （context 为 ../ontomind-server，不受本文件影响），arm64 走 docker/arm64 独立 context。
+# 故从根 context 排除，避免 434MB 大文件每次构建被白哈希/白传输。
+ontomind-agent/lib/build-cache/
+
+# ---- Allow oxirs prebuilt binary (only ~50MB, needed by Dockerfile.prebuilt) ----
+!ontomind-agent/lib/oxirs/
+!ontomind-agent/lib/oxirs-arm64/
+
+# ---- Agent-specific files (only needed by Dockerfile.agent, not knowledge/oxirs) ----
+# These are small (~12MB total) but keeping the pattern explicit for clarity
+!ontomind-agent/lib/hermes_agent-*.whl
+!ontomind-agent/lib/optional-skills/
+!ontomind-agent/scripts/
+
+
+# ---- Large directories that NO service needs in build context ----
+# ontomind-web source is needed for frontend build (which uses root context)
+# node_modules/dist are still excluded via **/ rules above
+# ontomind-server is built separately with its own context
+ontomind-server/
+

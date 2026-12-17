@@ -1,0 +1,7 @@
+# 预编译依赖包 — rmlmapper.jar 太大（~185MB），不提交到 git。
+# 运行 scripts/download-rmlmapper.sh 下载到本地用于 Docker 构建。
+# Dockerfile 有回退策略：本地无 JAR 时从 Gitee/GitHub 自动编译下载。
+
+# JDK 太大 (~200MB)，需单独下载:
+#   wget https://download.oracle.com/.../jdk-21-linux-x64.tar.gz
+jdk-*.tar.gz

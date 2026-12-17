@@ -1,0 +1,113 @@
+# 存储分档矩阵见设计 §12.5：storageClass 是部署参数，不硬编码。
+# 默认写 longhorn（可跨节点重挂载的块存储，server 主备硬约束）；按客户存储能力替换。
+# 注意：server 两个 StatefulSet 共用同一 RWO PVC，**勿用 volumeClaimTemplates**（会各建一个）。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: server-tdb2
+  namespace: ontomind
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: longhorn          # 必须可跨节点重挂载（TDB2 单写 + 主备）
+  resources:
+    requests:
+      storage: 200Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: server-storage
+  namespace: ontomind
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 100Gi
+---
+# 实例化流水线中间产物（merged.ttl 等，可数 GB）。加载成功后保留供 Step5「重新加载」复用，
+# 跨 Pod 重启持久化；任务删除/回滚时后端清理。与 server-tdb2 同档 RWO（仅主 Pod 写）。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: server-pipeline
+  namespace: ontomind
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 100Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: oxirs-data
+  namespace: ontomind
+spec:
+  accessModes: ["ReadWriteOnce"]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 50Gi
+---
+# notebooks 数据被 server/mcp/ray/notebook/jupyterhub 多服务共享，需 RWX。
+# notebook→MinIO 持久化靠 mcp 同步器扫此共享卷，故 RWX 是硬约束；notebook 侧「保存即双写 MinIO」
+# 尚未实现，暂无「免此 PVC」的替代路径。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: notebooks-data
+  namespace: ontomind
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: nfs-client         # 或 ceph-fs；按客户 RWX 能力替换
+  resources:
+    requests:
+      storage: 100Gi
+---
+# jupyterhub 状态数据（jupyterhub.sqlite + cookie_secret）。compose 里该卷被 server（备份读）
+# 与 jupyterhub（写）两个容器共享，故 k8s 下必须是 RWX，否则 RWO 会被常驻 server pod 占住、
+# jupyterhub pod 卡 ContainerCreating。单写者（jupyterhub replicas:1），NFS 单写 SQLite 可接受。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: jupyterhub-data
+  namespace: ontomind
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: nfs-client         # 与 notebooks-data 同类 RWX；按客户 RWX 能力替换
+  resources:
+    requests:
+      storage: 20Gi
+---
+# agent/dots 长期记忆（~/.hermes/memories）。技能（~/.hermes/skills）已由 MinIO agent-skills/
+# 前缀兜底、启动时拉回，用 emptyDir 本地缓存即可（见 70/71）。
+# agent/dots 均多副本（70/71 replicas>1）→ 记忆卷须 RWX 供多 pod 共享挂载。
+# 注意：HERMES_HOME 非 per-user（全局 ~/.hermes），MEMORY.md/USER.md 是全局文件，
+# 多副本并发写同一文件有竞态风险；内容为 agent 笔记 + 画像、低写频低风险，可接受。
+# 目标态：文件记忆迁移 Redis/MinIO（设计 §4），届时此卷可退化为 emptyDir。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: agent-memories
+  namespace: ontomind
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: nfs-client         # 与 notebooks-data 同类 RWX；按客户 RWX 能力替换
+  resources:
+    requests:
+      storage: 2Gi
+---
+# dots：与 agent-memories 同款 RWX，多副本共享挂载（见 71-dots.yaml）。
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: dots-memories
+  namespace: ontomind
+spec:
+  accessModes: ["ReadWriteMany"]
+  storageClassName: nfs-client         # 与 notebooks-data 同类 RWX；按客户 RWX 能力替换
+  resources:
+    requests:
+      storage: 2Gi

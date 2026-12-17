@@ -1,0 +1,117 @@
+# =============================================================
+# OntoMind Platform .gitignore
+# =============================================================
+
+# ---- Java ----
+*.class
+*.jar
+*.war
+*.ear
+*.log
+target/
+!.mvn/wrapper/maven-wrapper.jar
+# 华为 GaussDB JDBC 驱动（专有 jar 随仓库入库，供 Docker 离线构建 install-file；源头 ontomind-agent/lib/gaussdb/）
+!ontomind-server/lib/gaussdbjdbc.jar
+!ontomind-agent/lib/gaussdb/*.jar
+
+# ---- Jena TDB2 持久化存储 ----
+storage/
+!ontomind-mcp/src/storage/
+!ontomind-ray/src/storage/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+*.egg
+*.whl
+.venv/
+venv/
+env/
+
+# ---- Node.js ----
+node_modules/
+dist/
+*.local
+*.tsbuildinfo
+# JupyterLab labextension 构建产物（webpack 打包输出）
+static/
+
+# ---- IDE ----
+.idea/
+.vscode/
+
+# ---- AI 编辑器配置 ----
+.claude/
+.codebuddy/
+.superpowers/
+.github/  # 本地 AI 升级/迁移辅助脚本（java-upgrade / modernize），非 CI 配置
+*.iml
+*.iws
+*.ipr
+.project
+.classpath
+.settings/
+*.swp
+*.swo
+*~
+
+# ---- OS ----
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# ---- 环境配置 ----
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+
+# ---- Docker ----
+docker/ssl/
+docker/data/*
+!docker/data/.gitkeep
+docker/data-dev/*
+!docker/data-dev/.gitkeep
+docker/ontomind-deploy/
+ontomind-deploy/
+ontomind-deploy-arm64/
+# k8s 部署归档产物（deploy-export.sh 导出，源文件在 deploy/k8s/，产物不入库）
+ontomind-k8s-deploy/
+ontomind-k8s-deploy-arm64/
+*.tar
+*.tar.gz
+
+# ---- 日志 ----
+logs/
+*.log
+
+# ---- 临时文件 ----
+tmp/
+temp/
+*.tmp
+*.bak
+
+# ---- 上传文件 ----
+uploads/
+
+# ---- 文档（仅保留 hermes-skill/、MCP-USAGE.md 及对外 API 说明开源） ----
+docs/*
+!docs/hermes-skill/
+!docs/MCP-USAGE.md
+!docs/OntoMind本体智能体API详情说明.md
+!docs/OntoMind Notebook API详情说明.md
+
+# ---- 本地大文件检出（不提交；构建时由 prepare-hermes.sh 等脚本/预编译产物覆盖）----
+ontomind-agent/src/hermes-agent-main/
+# OxiRS 本地源码检出（~170MB，仅离线全量重建用），曾误提交为孤儿子模块引用（无 .gitmodules）
+ontomind-agent/lib/oxirs-src/
+
+# ---- Rust 编译残留 ----
+*.rmeta

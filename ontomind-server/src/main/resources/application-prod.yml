@@ -1,0 +1,74 @@
+# 生产环境配置
+server:
+  port: 8443
+  ssl:
+    enabled: true
+    key-store: classpath:keystore.p12
+    key-store-password: ${SSL_KEYSTORE_PASSWORD}
+    key-store-type: PKCS12
+
+spring:
+  # PostgreSQL 数据源（生产环境）
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:ontomind_prod}
+    username: ${DB_USERNAME:ontomind}
+    password: ${DB_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      minimum-idle: 10
+      maximum-pool-size: 50
+      idle-timeout: 30000
+      connection-timeout: 10000
+      max-lifetime: 900000
+      leak-detection-threshold: 30000
+      validation-timeout: 3000
+
+  # JPA 生产配置
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+        generate_statistics: false
+        jdbc:
+          batch_size: 50
+
+  # Flyway 生产配置
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+  # Redis 生产配置
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+
+# JWT 生产配置
+app:
+  jwt:
+    secret: ${JWT_SECRET}
+    expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+    issuer: ontomind-platform
+  # 可逆凭据加密密钥：生产环境强制配置，未配置时启动报错（详见 CryptoConfig）
+  encryption:
+    key: ${ENCRYPTION_KEY:}
+
+# 生产环境日志
+logging:
+  level:
+    root: WARN
+    com.ontomind: INFO
+    # GaussDB JDBC 驱动对每个非 gaussdb URL 都会打 WARN "The URL ... is illegal to connect"（对
+    # jdbc:mysql:// 等非 GaussDB 源属无害噪音），压到 ERROR 避免误导排查真实连接错误
+    com.huawei.gaussdb.jdbc: ERROR
+  file:
+    name: /var/log/ontomind/application.log
+  logback:
+    rollingpolicy:
+      max-file-size: 100MB
+      max-history: 30
+      total-size-cap: 5GB

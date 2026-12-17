@@ -1,0 +1,52 @@
+# 接入层 Ingress（云上原生 nginx-ingress），设计 §5.4 / §12.6 B / D14。
+# 两种模型二选一：
+#   A) 网关模型（默认，本文件）：Ingress 把全部流量交给 gateway Service，
+#      由 gateway.conf 内部做路径路由 + map/hash 会话粘滞 + SSE 配置。
+#   B) 直连模型：Ingress 直接按 path 路由到各 Service，粘滞用 affinity: cookie（见文件尾注释）。
+# 需改：spec.rules[].host → 你的域名；TLS 用 cert-manager（按需加 tls: 段）。
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ontomind
+  namespace: ontomind
+  annotations:
+    # SSE/NDJSON/Streamable HTTP：关缓冲 + 长超时（gateway.conf 内部也关了，这里双层保险）
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "21600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "21600"
+    # 大文件上传：不限 body + 关请求缓冲（流式直通）
+    nginx.ingress.kubernetes.io/proxy-body-size: "0"
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    # 大请求头（systemPrompt 大，防 431）
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "64k"
+    # WebSocket（JupyterHub 内核/终端）：Upgrade 头透传
+    nginx.ingress.kubernetes.io/websocket-services: "gateway"
+    # 信任上游（gateway）注入的 X-Forwarded-*，还原真实客户端 IP（§5.4）
+    nginx.ingress.kubernetes.io/use-forwarded-headers: "true"
+spec:
+  ingressClassName: nginx
+  rules:
+    - host: ontomind.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 80
+
+# --- 直连模型（B，替代上面规则；按 path 分 service + cookie 粘滞）------------------
+# 说明：仅当不上 gateway Deployment、由 ingress 直接路由到各 Service 时用。
+# 粘滞只作用于会话路径（hermes/a2a/notebook/jupyter），/ontomind/api、/mdp/api、静态不粘。
+# 各 path 的 rewrite 需把 /ontomind/<svc>/ 前缀剥掉，等价 gateway.conf 里的 rewrite。
+#   - path: /ontomind/agent/hermes/  → agent（+ affinity cookie）
+#   - path: /ontomind/dots/hermes/   → dots（+ affinity cookie）
+#   - path: /jupyter/                → jupyterhub（+ affinity cookie + websocket）
+#   - path: /ontomind/api/           → server（不粘）
+#   - path: /ontomind/mcp            → server（不粘）
+#   - path: /mdp/api/                → mcp（不粘）
+#   - path: /                        → web（静态）
+# 会话路径加注解：nginx.ingress.kubernetes.io/affinity: "cookie"
+#   + session-cookie-name / session-cookie-expires / session-cookie-path（见 §12.6 B）。

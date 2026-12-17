@@ -1,0 +1,226 @@
+# Redis → 主从 + Sentinel（1 主 2 从 + 3 Sentinel），设计 §6.2 / D5。
+# 客户端分两档：agent/dots/mcp 走 Sentinel 客户端（REDIS_SENTINELS + REDIS_MASTER_NAME）；
+# server 直连 redis-cli 子进程，由 RedisCliCommandFactory 每次经 Sentinel 解析当前主（见 README #1）。
+# 说明：原生 Redis Sentinel 在 k8s 下不自更新 Service selector，主从切换后 `redis` Service
+# 仍指向旧主（已降为只读副本）；故 redis-cli 不能直连 `redis`，须经 Sentinel 解析 master 后定位。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: redis-config
+  namespace: ontomind
+data:
+  start.sh: |
+    #!/bin/sh
+    set -e
+    : "${REDIS_PASSWORD:?REDIS_PASSWORD required}"
+    cat > /etc/redis/redis.conf <<EOF
+    requirepass ${REDIS_PASSWORD}
+    masterauth ${REDIS_PASSWORD}
+    maxmemory 256mb
+    maxmemory-policy allkeys-lru
+    appendonly yes
+    appendfsync everysec
+    save 3600 1 300 100 60 10000
+    ignore-warnings ARM64-COW-BUG
+    dir /data
+    EOF
+    if [ -n "${REDIS_REPLICAOF}" ]; then
+      echo "replicaof ${REDIS_REPLICAOF}" >> /etc/redis/redis.conf
+    fi
+    exec redis-server /etc/redis/redis.conf
+  start-sentinel.sh: |
+    #!/bin/sh
+    set -e
+    : "${REDIS_PASSWORD:?REDIS_PASSWORD required}"
+    : "${REDIS_MASTER_NAME:?REDIS_MASTER_NAME required}"
+    : "${REDIS_MASTER_HOST:?REDIS_MASTER_HOST required}"
+    cat > /etc/redis/sentinel.conf <<EOF
+    sentinel monitor ${REDIS_MASTER_NAME} ${REDIS_MASTER_HOST} 6379 2
+    sentinel down-after-milliseconds ${REDIS_MASTER_NAME} 5000
+    sentinel failover-timeout ${REDIS_MASTER_NAME} 10000
+    sentinel parallel-syncs ${REDIS_MASTER_NAME} 1
+    sentinel auth-pass ${REDIS_MASTER_NAME} ${REDIS_PASSWORD}
+    EOF
+    exec redis-server /etc/redis/sentinel.conf --sentinel
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-master
+  namespace: ontomind
+spec:
+  clusterIP: None
+  selector: { app: redis, role: master }
+  ports: [{ port: 6379, targetPort: 6379 }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-replica
+  namespace: ontomind
+spec:
+  clusterIP: None
+  selector: { app: redis, role: replica }
+  ports: [{ port: 6379, targetPort: 6379 }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis
+  namespace: ontomind
+spec:
+  selector: { app: redis, role: master }
+  ports: [{ port: 6379, targetPort: 6379 }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-sentinel
+  namespace: ontomind
+spec:
+  clusterIP: None
+  selector: { app: redis-sentinel }
+  ports: [{ port: 26379, targetPort: 26379 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-master
+  namespace: ontomind
+spec:
+  serviceName: redis-master
+  replicas: 1
+  selector:
+    matchLabels: { app: redis, role: master }
+  template:
+    metadata:
+      labels: { app: redis, role: master }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          command: ["/bin/sh", "/scripts/start.sh"]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom: { secretKeyRef: { name: redis-secret, key: REDIS_PASSWORD } }
+          ports: [{ containerPort: 6379 }]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: scripts
+              mountPath: /scripts
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: { memory: 64Mi }
+            limits: { memory: 384Mi }
+      volumes:
+        - name: scripts
+          configMap: { name: redis-config }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: longhorn
+        resources: { requests: { storage: 10Gi } }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-replica
+  namespace: ontomind
+spec:
+  serviceName: redis-replica
+  replicas: 2
+  selector:
+    matchLabels: { app: redis, role: replica }
+  template:
+    metadata:
+      labels: { app: redis, role: replica }
+    spec:
+      containers:
+        - name: redis
+          image: redis:7.4-alpine
+          command: ["/bin/sh", "/scripts/start.sh"]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom: { secretKeyRef: { name: redis-secret, key: REDIS_PASSWORD } }
+            - name: REDIS_REPLICAOF
+              value: "redis-master-0.redis-master 6379"
+          ports: [{ containerPort: 6379 }]
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: scripts
+              mountPath: /scripts
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" ping | grep -q PONG"]
+            initialDelaySeconds: 20
+            periodSeconds: 20
+          resources:
+            requests: { memory: 64Mi }
+            limits: { memory: 384Mi }
+      volumes:
+        - name: scripts
+          configMap: { name: redis-config }
+  volumeClaimTemplates:
+    - metadata: { name: data }
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        storageClassName: longhorn
+        resources: { requests: { storage: 10Gi } }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: redis-sentinel
+  namespace: ontomind
+spec:
+  serviceName: redis-sentinel
+  replicas: 3
+  selector:
+    matchLabels: { app: redis-sentinel }
+  template:
+    metadata:
+      labels: { app: redis-sentinel }
+    spec:
+      containers:
+        - name: sentinel
+          image: redis:7.4-alpine
+          command: ["/bin/sh", "/scripts/start-sentinel.sh"]
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom: { secretKeyRef: { name: redis-secret, key: REDIS_PASSWORD } }
+            - name: REDIS_MASTER_NAME
+              value: "ontomind-master"
+            - name: REDIS_MASTER_HOST
+              value: "redis-master-0.redis-master"
+          ports: [{ containerPort: 26379 }]
+          volumeMounts:
+            - name: scripts
+              mountPath: /scripts
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "redis-cli -p 26379 ping | grep -q PONG"]
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: { memory: 32Mi }
+            limits: { memory: 128Mi }
+      volumes:
+        - name: scripts
+          configMap: { name: redis-config }

@@ -1,0 +1,133 @@
+# JupyterHub（多用户交互式 JupyterLab，每用户独立 pod）→ 单副本 Deployment。
+# k8s 下 spawner 由 DockerSpawner 换 KubeSpawner（用户 pod 落 ontomind 命名空间，共享 notebooks-data RWX 卷），
+# 由 jupyterhub_config.py 按 JUPYTERHUB_SPAWNER=kubernetes 走 KubeSpawner 分支（§3.6）。
+# 用户 pod 与 mcp 同命名空间共享 notebooks-data，mcp 同步器才能看到用户文件并同步到 MinIO（持久化链路）。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: jupyterhub
+  namespace: ontomind
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: jupyterhub-spawner
+  namespace: ontomind
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "persistentvolumeclaims", "events"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: jupyterhub-spawner
+  namespace: ontomind
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: jupyterhub-spawner
+subjects:
+  - { kind: ServiceAccount, name: jupyterhub, namespace: ontomind }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jupyterhub
+  namespace: ontomind
+spec:
+  selector: { app: jupyterhub }
+  ports:
+    - { name: proxy, port: 8000, targetPort: 8000 }   # CHP 代理（对外，agent/gateway 走这里）
+    - { name: hub, port: 8081, targetPort: 8081 }     # Hub API（用户 pod 回连）
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jupyterhub
+  namespace: ontomind
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: jupyterhub }
+  template:
+    metadata:
+      labels: { app: jupyterhub }
+    spec:
+      serviceAccountName: jupyterhub
+      securityContext:
+        seccompProfile: { type: Unconfined }
+      containers:
+        - name: jupyterhub
+          image: ontomind/jupyterhub:latest
+          imagePullPolicy: Always
+          env:
+            # 时区：Hub 自身日志统一北京时间（用户 pod 的 TZ 由 KubeSpawner.environment 另行下发）
+            - { name: TZ, value: "Asia/Shanghai" }
+            - name: ONTOMIND_JWT_SECRET
+              valueFrom: { secretKeyRef: { name: agent-secret, key: JWT_SECRET } }
+            - name: JUPYTERHUB_BACKEND_TOKEN
+              valueFrom: { secretKeyRef: { name: jupyterhub-secret, key: JUPYTERHUB_BACKEND_TOKEN } }
+            # auth_state 加密密钥：JupyterHub 5.x 开启 enable_auth_state 后必填，缺了启动即退出（exit 1）。
+            # 生成：openssl rand -base64 32；必须持久固定，变更会导致已存 auth_state 解不开（用户重新登录即可）。
+            - name: JUPYTERHUB_CRYPT_KEY
+              valueFrom: { secretKeyRef: { name: jupyterhub-secret, key: JUPYTERHUB_CRYPT_KEY } }
+            - name: ONTOMIND_NOTEBOOK_MEM_LIMIT
+              value: ""
+            # ---- KubeSpawner 双模开关 + k8s 专属参数（§3.6）----
+            - name: JUPYTERHUB_SPAWNER
+              value: "kubernetes"
+            - name: JUPYTERHUB_USER_NAMESPACE
+              value: "ontomind"
+            - name: ONTOMIND_NOTEBOOK_IMAGE
+              value: "ontomind/notebook:latest"
+            # 多镜像选择（可选，§3.6）：JSON {显示名: 镜像}，用户 spawn 时下拉选镜像。
+            # 未设置回落上方单一 ONTOMIND_NOTEBOOK_IMAGE；首项为默认镜像。
+            # 离线包注意各镜像须已 ctr import；registry 模式须自带仓库前缀（export 脚本只改写单一默认镜像）。
+            # 示例：
+            # - name: ONTOMIND_NOTEBOOK_IMAGES
+            #   value: '{"默认": "ontomind/notebook:latest", "GPU": "ontomind/notebook:gpu"}'
+            # 按用户/角色自动指定镜像（可选，§3.6）：pre_spawn_hook 优先 USER_IMAGES（{用户名: 镜像}）
+            # 再 ROLE_IMAGES（{角色: 镜像}）覆盖默认镜像；依赖 ontomind_jwt_auth.py 的
+            # enable_auth_state=True 保留 JWT 载荷（含 role），已启用。
+            # 示例：
+            # - name: ONTOMIND_NOTEBOOK_USER_IMAGES
+            #   value: '{"alice": "ontomind/notebook:gpu"}'
+            # - name: ONTOMIND_NOTEBOOK_ROLE_IMAGES
+            #   value: '{"ADMIN": "ontomind/notebook:gpu"}'
+            - name: ONTOMIND_NOTEBOOK_PULL_POLICY
+              value: "Never"
+            # 私有仓库拉取凭据（registry 分发模式设 registry-secret，离线/公开仓库留空）
+            - name: ONTOMIND_NOTEBOOK_PULL_SECRET
+              value: ""
+            # ---- 平台内部服务地址（k8s Service DNS）----
+            - name: ONTOMIND_SERVER_URL
+              value: "http://server:17387"
+            - name: ONTOMIND_MCP_URL
+              value: "http://mcp:8101"
+            # ---- 用户 pod 回连 Hub：同命名空间短名（ontomind → ontomind）----
+            - name: JUPYTERHUB_HUB_CONNECT_URL
+              value: "http://jupyterhub:8081/jupyter/"
+          ports:
+            - { containerPort: 8000 }
+            - { containerPort: 8081 }
+          volumeMounts:
+            - { name: data, mountPath: /srv/jupyterhub/data }
+            # Hub 需挂 notebooks-data 才能给用户 pod 预建子目录 + chown（KubeSpawner pre_spawn_hook）
+            - { name: notebooks, mountPath: /host-notebooks }
+          readinessProbe:
+            tcpSocket: { port: 8000 }
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket: { port: 8000 }
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            requests: { memory: 256Mi }
+            limits: { memory: 2Gi }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: jupyterhub-data }
+        - name: notebooks
+          persistentVolumeClaim: { claimName: notebooks-data }

@@ -1,0 +1,81 @@
+# =============================================================
+# OntoMind Server - Maven 依赖预缓存镜像
+# 将 pom.xml 解析和全量依赖下载固化为独立镜像层
+# pom.xml 不变时，ontomind-server 构建跳过全部依赖下载（节省 3-8 分钟）
+#
+# 构建（在 ontomind-server/ 目录执行）:
+#   docker build -t ontomind/maven-deps:latest -f Dockerfile.deps .
+#
+# 注意：pom.xml 变更后需重新构建此镜像
+# =============================================================
+
+FROM maven:3.9-eclipse-temurin-17-alpine
+
+WORKDIR /build
+
+# 阿里云 Alpine 镜像加速 + gcompat（protobuf 插件需要）
+RUN sed -i 's|dl-cdn.alpinelinux.org|mirrors.aliyun.com|g' /etc/apk/repositories && \
+    apk add --no-cache gcompat
+
+# 复制 pom.xml
+COPY pom.xml .
+
+# 配置 Maven 阿里云镜像 + updatePolicy=never（避免 metadata 重复下载）
+# mirrorOf=central 而非 *，确保 JitPack 等其他仓库不受影响
+RUN sed -i '/<mirrors>/a\
+    <mirror>\
+        <id>aliyunmaven</id>\
+        <mirrorOf>central</mirrorOf>\
+        <name>Aliyun Maven Mirror</name>\
+        <url>https://maven.aliyun.com/repository/public</url>\
+    </mirror>' /usr/share/maven/conf/settings.xml && \
+    sed -i '/<\/profiles>/i\
+    <profile>\
+        <id>no-update</id>\
+        <activation><activeByDefault>true</activeByDefault></activation>\
+        <repositories>\
+            <repository>\
+                <id>central</id>\
+                <url>https://repo.maven.apache.org/maven2</url>\
+                <releases><updatePolicy>never</updatePolicy></releases>\
+                <snapshots><enabled>false</enabled></snapshots>\
+            </repository>\
+        </repositories>\
+    </profile>' /usr/share/maven/conf/settings.xml
+
+# 下载全部依赖到 /root/.m2（此层仅在 pom.xml 变化时重建）
+# ⚠️ 此前无 cache mount：pom.xml 一变，/root/.m2 随层失效，1GB+ 依赖全量重下（~46s）。
+# 现用 cache mount（id=maven-repo）承载本地仓库，跨构建持久化 → pom 变更只下增量；
+# 下载完 cp 回 /root/.m2 镜像层，保证下游 server 离线构建（FROM maven-deps 时 .m2 已就绪），
+# 离线部署包（镜像自带 .m2）也不受 cache mount 影响。
+# 重试机制应对国内网络波动：首轮不带 -U（settings.xml 已设 updatePolicy=never，-U 会覆盖它导致每次热缓存都重查 maven-metadata.xml），
+#   失败后才在重试轮加 -U 强制重下；find 清理负缓存/空 jar，避免失败结果被缓存导致重试无效
+# dependency:resolve-plugins：go-offline 会漏掉构建插件依赖（maven-compat / wagon-provider-api 等）。
+# dependency:resolve：比 go-offline 更彻底地解析完整传递闭包（含 openllet→rdf4j-rio-binary/rio-datatypes
+#   这类 go-offline 会漏掉的传递依赖），只解析不编译。
+# generate-sources：触发 protobuf-maven-plugin 下载 protoc / protoc-gen-grpc-java 的 :exe: 产物——
+#   这些是插件执行期 artifact，go-offline/resolve 都抓不到，必须走 generate-sources 才入缓存。
+# ⚠️ 不再用 `mvn package` 抓闭包：那会每次全量编译 400+ Java 又 rm -rf target 扔掉，纯浪费 ~130s。
+#   上述 goal 组合即可抓全「项目依赖 + 插件依赖 + 完整传递闭包 + protoc :exe:」，无需编译。
+
+# 华为 GaussDB JDBC 驱动（不在 Maven Central，jar 已随仓库入库 lib/gaussdbjdbc.jar）。
+# install-file 必须与下方 dependency:resolve 同处一个 RUN：若放在独立 RUN 层，该层被 Docker
+# 层缓存命中时不会重放对共享 cache mount 的写入（builder prune/清盘后 jar 缺失），resolve
+# 就会报 missing artifact。合并后每次 resolve 前必重新 install-file（幂等覆盖），不再依赖
+# cache mount 跨层持久化。generatePom=true 补齐 POM，避免 resolve 再联网去抓缺失的 POM。
+COPY lib/gaussdbjdbc.jar /tmp/gaussdbjdbc.jar
+
+COPY src ./src
+RUN --mount=type=cache,id=maven-repo,target=/root/.m2-cache \
+    find /root/.m2-cache \( -name "*.jar" -empty -o -name "*.pom" -empty -o -name "*.lastUpdated" \) -delete 2>/dev/null || true; \
+    mvn -Dmaven.repo.local=/root/.m2-cache install:install-file \
+        -Dfile=/tmp/gaussdbjdbc.jar -DgeneratePom=true \
+        -DgroupId=com.huawei.gaussdb -DartifactId=gaussdbjdbc -Dversion=5.0.0-htrunk4.csi.gaussdb_kernel.opengaussjdbc.r19 -Dpackaging=jar -B -nsu; \
+    mvn -Dmaven.repo.local=/root/.m2-cache \
+        dependency:go-offline dependency:resolve-plugins dependency:resolve \
+        -B -Dmaven.wagon.http.retryHandler.count=3 \
+      || { find /root/.m2-cache \( -name "*.jar" -empty -o -name "*.pom" -empty -o -name "*.lastUpdated" \) -delete 2>/dev/null || true; \
+           mvn -Dmaven.repo.local=/root/.m2-cache dependency:go-offline dependency:resolve-plugins dependency:resolve -B -U; } \
+    && mvn -Dmaven.repo.local=/root/.m2-cache generate-sources -B -nsu -Dmaven.wagon.http.retryHandler.count=3 \
+    && rm -rf target \
+    && mkdir -p /root/.m2 && cp -a /root/.m2-cache/. /root/.m2/

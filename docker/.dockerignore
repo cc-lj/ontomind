@@ -1,0 +1,8 @@
+# python-base 镜像构建 context（docker/）——该镜像无 COPY，只需排除运行数据与敏感文件
+data/
+data-dev/
+backups/
+*.log
+*.sql
+.env
+.env.*

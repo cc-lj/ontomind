@@ -1,0 +1,316 @@
+# OntoMind 智能本体平台 - 主配置文件
+server:
+  port: 17387
+  servlet:
+    context-path: /
+    encoding:
+      charset: UTF-8
+      enabled: true
+      force: true
+  # 增大请求头大小限制（避免 HTTP 431 错误，MD转图本体MD的systemPrompt较大）
+  max-http-header-size: 64KB
+  # Tomcat 请求大小限制（-1 表示不限制）
+  tomcat:
+    max-swallow-size: -1
+    max-http-form-post-size: -1
+
+spring:
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: -1
+      max-request-size: -1
+  application:
+    name: ontomind-server
+  profiles:
+    active: dev
+  # 异步请求超时（SSE 等长连接需要较长时间）
+  mvc:
+    async:
+      request-timeout: 900000
+    throw-exception-if-no-handler-found: true
+  jackson:
+    date-format: yyyy-MM-dd HH:mm:ss
+    time-zone: Asia/Shanghai
+    default-property-inclusion: non_null
+    mapper:
+      accept-case-insensitive-enums: true
+    serialization:
+      write-dates-as-timestamps: false
+
+  # JPA 配置
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+    properties:
+      hibernate:
+        format_sql: true
+        show_sql: false
+
+  # Flyway 数据库迁移
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    encoding: UTF-8
+    baseline-on-migrate: true
+    # 关键：postgres 首次初始化会先经 init-mdp-db.sql 建 mdp_ 表，使 ontomind 库非空。
+    # baseline-on-migrate 在非空 schema 上按 baseline-version 打基线，默认 baseline-version=1
+    # 会让 V1__init_schema.sql（核心 tm_ 表）被跳过，随后 V2 种子数据 INSERT tm_user 报
+    # relation does not exist → 删卷重建起不来。设 0 使 V1 起全量迁移都执行。
+    baseline-version: 0
+
+  # Redis 配置
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      database: 0
+
+# 应用自定义配置
+app:
+  jwt:
+    secret: ${JWT_SECRET:b3B0bWluZC1qd3Qtc2VjcmV0LWtleS1mb3ItaG1hYy1zaGE1MTIteW91ci1zZWNyZXQta2V5LWxlbmd0aC1tdXN0LWJlLTUxMi1iaXRz}
+    expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+    issuer: ${JWT_ISSUER:ontomind-platform}
+  # 可逆凭据加密密钥（数据源密码/模型 API Key/知识库凭据/外部 MCP 认证头落库前 AES-256-GCM 加密）
+  # 生产环境必须通过 ENCRYPTION_KEY 覆盖为强随机字符串；一旦设定不可更改（更改后存量密文无法解密）
+  encryption:
+    key: ${ENCRYPTION_KEY:ontomind-dev-encryption-key}
+  # 默认租户ID
+  default-tenant-id: ${DEFAULT_TENANT_ID:default}
+# CORS配置
+cors:
+  allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}
+  allowed-methods: ${CORS_ALLOWED_METHODS:GET,POST,PUT,DELETE,OPTIONS}
+  allowed-headers: ${CORS_ALLOWED_HEADERS:*}
+
+# Springdoc / Swagger 配置
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+
+# Actuator 端点
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: when-authorized
+  # server 运行时不用 Redis：spring-boot-starter-data-redis 虽在 classpath 上，但全工程无任何
+  # RedisTemplate/RedisConnectionFactory 调用点，仅 redis-cli 子进程做备份（--rdb）与持久化配置下发
+  # （CONFIG SET/REWRITE，见 RedisPersistenceConfigurer / BackupServiceImpl）。故健康检查排除 Redis，
+  # 避免 server 就绪被 Redis 主从切换（Sentinel failover）连带拖垮、进而触发 server 主备误切换。
+  health:
+    redis:
+      enabled: false
+
+# 文件存储与上传配置
+file:
+  storage:
+    default-strategy: ${FILE_STORAGE_DEFAULT_STRATEGY:minio}
+    # 启动时自动将 LOCAL 存量文件迁移到 MinIO（幂等，不删本地文件）
+    auto-migrate-local: ${FILE_STORAGE_AUTO_MIGRATE_LOCAL:true}
+    local:
+      base-dir: ${FILE_STORAGE_LOCAL_BASE_DIR:./storage}
+      public-url-prefix: ${FILE_STORAGE_LOCAL_PUBLIC_URL_PREFIX:}
+    minio:
+      endpoint: ${FILE_STORAGE_MINIO_ENDPOINT:http://localhost:9000}
+      access-key: ${FILE_STORAGE_MINIO_ACCESS_KEY:minioadmin}
+      secret-key: ${FILE_STORAGE_MINIO_SECRET_KEY:minioadmin}
+      bucket: ${FILE_STORAGE_MINIO_BUCKET:ontomind-files}
+      region: ${FILE_STORAGE_MINIO_REGION:us-east-1}
+      secure: ${FILE_STORAGE_MINIO_SECURE:false}
+  upload:
+    dir: ${FILE_UPLOAD_DIR:./uploads}
+
+# 文件上传配置（兼容旧配置）
+upload:
+  dir: ${FILE_UPLOAD_DIR:./uploads}
+
+# 备份存储配置
+backup:
+  storage:
+    # 备份存储后端：minio（对象存储）/ local（本地磁盘）
+    type: ${BACKUP_STORAGE_TYPE:minio}
+    # MinIO 对象前缀（type=minio 时生效）
+    prefix: ${BACKUP_STORAGE_PREFIX:backup/}
+    # 启动时自动把本地存量 zip 备份迁移到 MinIO（幂等，不删本地文件）
+    auto-migrate-legacy: ${BACKUP_STORAGE_AUTO_MIGRATE_LEGACY:true}
+
+# Agent 服务配置
+agent:
+  base-url: ${AGENT_BASE_URL:http://ontomind-agent:8000}
+  service-url: ${AGENT_SERVICE_URL:http://ontomind-agent:8000}
+
+# Jena TDB2 三元组存储配置
+jena:
+  tdb2:
+    storage-path: ${JENA_TDB2_STORAGE_PATH:./storage/tdb2}
+    # 实例删除/清空前的空图只读检查超时（秒）。TDB2 是 MRSW 单写者模型：有写事务（数据加载/推理物化）
+    # 持锁时 begin(READ) 会无限阻塞，删除/清空请求就永久转圈；设超时快速失败提示用户稍后重试。
+    delete-read-timeout-seconds: ${JENA_TDB2_DELETE_READ_TIMEOUT_SECONDS:15}
+    # 实例删除/清空的 TDB2 写操作（分批删命名图）超时（秒）。写锁被长读事务占用、或单写队列被
+    # 长时间写任务（大 TTL 加载/物化）占满时不再无限排队；超时后写任务仍在后台继续，重试可命中空图跳过。
+    delete-write-timeout-seconds: ${JENA_TDB2_DELETE_WRITE_TIMEOUT_SECONDS:120}
+    # TDB2 压缩整理（compact）子进程参数：java 可执行文件（空 = 当前 JVM 的 java.home）、
+    # classpath（指向解包后的 BOOT-INF/lib 与 classes）、单库 compact 超时（分钟）
+    compact:
+      java-home: ${JENA_TDB2_COMPACT_JAVA_HOME:}
+      classpath: '${JENA_TDB2_COMPACT_CLASSPATH:/app/exploded/BOOT-INF/lib/*:/app/exploded/BOOT-INF/classes}'
+      timeout-minutes: ${JENA_TDB2_COMPACT_TIMEOUT_MINUTES:360}
+      # 子进程 JVM 参数（空格分隔）；堆由代码按容器 cgroup 上限自动推导，此处不再写死 -Xmx
+      jvm-args: '${JENA_TDB2_COMPACT_JVM_ARGS:-Xms256m -XX:+UseG1GC}'
+      # 磁盘预检余量（字节，默认 1 GiB）
+      free-space-margin-bytes: ${JENA_TDB2_COMPACT_FREE_SPACE_MARGIN_BYTES:1073741824}
+    # TDB2 大实例文件批量装载（tdb2.tdbloader）子进程参数：java 可执行文件、classpath、单次装载超时（分钟）、子进程 JVM 参数
+    bullload:
+      java-home: ${JENA_TDB2_BULLLOAD_JAVA_HOME:}
+      classpath: '${JENA_TDB2_BULLLOAD_CLASSPATH:/app/exploded/BOOT-INF/lib/*:/app/exploded/BOOT-INF/classes}'
+      # 子进程 JVM 参数（空格分隔）；ParallelGC 吞吐优先；堆由 heap-gb 决定（缺省按「容器上限与当前 MemAvailable 取小」自动推导），此处不再写死 -Xmx
+      jvm-args: '${JENA_TDB2_BULLLOAD_JVM_ARGS:-Xms512m -XX:+UseParallelGC}'
+      # 装载器类型（parallel/phased 等）已改为系统配置参数 tdb2.bulk-load.loader（后台可调），不再走 yml
+      # TDB2 块缓存大小（块数，8KB/块）：默认读 5000(40MB)/写 1000(8MB) 太小，大库建散列索引随机落盘退化；0 = 用 Jena 默认
+      block-read-cache-size: ${JENA_TDB2_BULLLOAD_BLOCK_READ_CACHE_SIZE:150000}
+      block-write-cache-size: ${JENA_TDB2_BULLLOAD_BLOCK_WRITE_CACHE_SIZE:75000}
+
+# 本体实例更新（knowledge_update 写路径的增量推理）
+ontology:
+  instance-update:
+    # 删除/覆盖事实后 SWRL 撤回重推的防抖窗口（秒）。高频连删合并为一次重推，避免每次编辑都全量物化。
+    debounce-seconds: ${ONTOLOGY_UPDATE_DEBOUNCE_SECONDS:3}
+  ttl:
+    # 版本 TTL 归档到 MinIO：本体模型/<模型名>/<版本>.ttl（本地 storage/ttl 仍是运行源）
+    minio-archive:
+      enabled: ${ONTOLOGY_TTL_MINIO_ARCHIVE_ENABLED:true}
+      # 启动后在后台线程回填历史版本（幂等；MinIO 不可用时自动跳过）
+      backfill-on-startup: ${ONTOLOGY_TTL_MINIO_ARCHIVE_BACKFILL:true}
+
+# Fuseki SPARQL Endpoint 配置
+fuseki:
+  url: ${FUSEKI_URL:http://localhost:3030}
+  dataset: ${FUSEKI_DATASET:ontomind}
+  # 内嵌 Fuseki Server 配置（与 TDB2 共享 Dataset，无需独立容器）
+  embedded:
+    enabled: ${FUSEKI_EMBEDDED_ENABLED:false}
+    port: ${FUSEKI_EMBEDDED_PORT:3030}
+
+# 图数据库配置（暂未启用，使用 Jena TDB2 + Pellet 进行语义推理）
+# HugeGraph 预留用于未来图遍历/图算法场景：
+# - 多跳关联查询（3+跳）
+# - 图中心度/影响力分析
+# - 基于图结构的相似度推荐
+# graph:
+#   hugegraph:
+#     url: ${HUGEGRAPH_URL:http://localhost:8081}
+#     graph-name: ${HUGEGRAPH_GRAPH_NAME:ontomind}
+
+# MCP Server 配置（供 Hermes 等智能体调用）
+mcp:
+  server:
+    name: ontomind-knowledge-base
+    version: 1.0.0
+    description: OntoMind 本体知识库 MCP Server
+    protocol-version: 2024-11-05
+  # 平台公共 MCP 服务地址（ontomind-mcp），用于 chat 文件删除联动等反向回调
+  platform-service-url: ${MCP_PLATFORM_SERVICE_URL:http://ontomind-mcp:8101}
+  # 安全配置（生产环境建议启用）
+  security:
+    enabled: ${MCP_SECURITY_ENABLED:true}
+    api-key: ${MCP_API_KEY:}
+    header-name: X-API-Key
+  # 工具配置
+  tools:
+    sparql-enabled: true
+    query-timeout-ms: 30000
+    disabled-tools: []
+    enabled-tools: ${MCP_ENABLED_TOOLS:}
+
+# OxiRS 推理引擎配置
+oxirs:
+  enabled: ${OXIRS_ENABLED:true}
+  grpc:
+    host: ${OXIRS_GRPC_HOST:localhost}
+    port: ${OXIRS_GRPC_PORT:50052}
+    # 1GB：与 OxiRS MAX_MESSAGE_BYTES 对齐，允许数百 MB 分量单发。
+    max-inbound-message-size: 1073741824
+  fc:
+    enabled: ${OXIRS_FC_ENABLED:true}
+    engine: ${OXIRS_FC_ENGINE:jena}
+    # Jena FC 兜底推理超时（秒）。仅 OxiRS 不可用时触发，
+    # 大数据量下 Jena FC 极慢（140K 三元组已需 300s+），建议优先保证 OxiRS 可用。
+    jena-timeout-seconds: ${OXIRS_FC_JENA_TIMEOUT:300}
+    # OxiRS 前向链单次 gRPC 请求超时（秒）。大数据块可能 >10 分钟；
+    # 推理锁等待超时自动 ≥ 本值 + 120s，避免锁超时先于 gRPC deadline 打断在途推理。
+    forward-chain-deadline-seconds: ${OXIRS_FC_DEADLINE:900}
+  # Pellet OWL-DL + SWRL 推理物化
+  pellet:
+    # 推理物化锁获取超时（秒）
+    lock-timeout-seconds: ${OXIRS_PELLET_LOCK_TIMEOUT:300}
+    # 读取 TDB2 模型超时（秒）
+    tdb2-read-timeout-seconds: ${OXIRS_PELLET_TDB2_READ_TIMEOUT:120}
+    # Pellet OWL-DL 推理（precomputeInferences + isConsistent）超时（秒）。
+    # Openllet 的 tableau 分类对复杂 TBox 会指数爆炸且不可中断；超时后跳过 OWL-DL、仅执行 SWRL。
+    reason-timeout-seconds: ${OXIRS_PELLET_REASON_TIMEOUT:120}
+    # OWL-DL 推理引擎选择：jena（默认，Jena 规则式 OWL-Micro，覆盖 RDFS + transitive/inverse/functional，
+    # polynomial 不卡死，非完整 DL）| pellet（完整 OWL 2 DL，tableau，复杂 TBox 可能卡死，仅作回退）。
+    # 数据本体 + SWRL 场景用不到完整 DL，默认走 Jena 规则式避免 tableau 卡死。
+    owl-dl-engine: ${OXIRS_PELLET_OWL_DL_ENGINE:jena}
+    # 模型规模上限（三元组数）已改为系统配置 reasoning.max-materialize-triples（DB 后台可调，见 V128 迁移）。
+  bc:
+    enabled: ${OXIRS_BC_ENABLED:false}
+    timeout-ms: 500
+    max-depth: 10
+    promotion:
+      enabled: ${OXIRS_BC_PROMOTION_ENABLED:false}
+      threshold: ${OXIRS_BC_PROMOTION_THRESHOLD:100}
+  incremental:
+    enabled: ${OXIRS_INCREMENTAL_ENABLED:false}
+  # 大批量推理自动分批配置
+  batch:
+    # 单批最大三元组数，超过自动按主体(Subject)分组拆批发给 OxiRS。
+    # 1GB frame + 4GB OxiRS 内存下可单发数百万条；须与 OxiRS 端 OXIRS_MAX_BASE_TRIPLES 配套
+    # （建议服务端略大于客户端，给 schema/TBox/默认值注入留余量）。
+    # 单图串行推理可正常处理；若遇到 OxiRS 单次超时，可运行时调小（超时也会自动拆半重试一次）。
+    max-triples-per-batch: ${OXIRS_BATCH_MAX_TRIPLES:3000000}
+    # 单请求字节预算（< 服务端 1GB frame）。实际有效预算 = frame - max(8MB, frame/8) ≈ 896MB，
+    # 给 schema/TBox 推断/默认值注入留余量；长字面量下按条数切块仍可能超字节预算，故双约束。
+    max-block-bytes: ${OXIRS_BATCH_MAX_BLOCK_BYTES:1073741824}
+
+# NeSyS 符号验证器配置
+nesys:
+  enabled: ${NESYS_ENABLED:false}
+  max-correction-rounds: 3
+  strict-mode: ${NESYS_STRICT_MODE:false}
+
+# 安全配置（全局）
+security:
+  permit-all: ${SECURITY_PERMIT_ALL:true}
+  # 内部服务鉴权旁路：无 X-Real-IP 头的内部直连请求注入 OPERATOR 身份（写接口加角色限制后内部服务仍可写）
+  internal-auth-bypass: ${SECURITY_INTERNAL_AUTH_BYPASS:true}
+
+# 速率限制配置
+rate-limit:
+  enabled: ${RATE_LIMIT_ENABLED:true}
+  api:
+    max-requests-per-minute: ${RATE_LIMIT_API_MAX_PER_MIN:1000}
+  read:
+    max-requests-per-minute: ${RATE_LIMIT_READ_MAX_PER_MIN:5000}
+  sensitive:
+    max-requests-per-minute: ${RATE_LIMIT_SENSITIVE_MAX_PER_MIN:10}
+  window-ms: ${RATE_LIMIT_WINDOW_MS:60000}
+  cleanup-interval-ms: ${RATE_LIMIT_CLEANUP_MS:120000}
+  max-window-entries: ${RATE_LIMIT_MAX_WINDOW_ENTRIES:10000}
+  skip-internal: ${RATE_LIMIT_SKIP_INTERNAL:true}
+
+# 监控告警配置
+monitor:
+  # 容器日志告警扫描开关：需要 docker CLI + docker.sock（docker 主机侧）才能工作。
+  # localhost（Windows 本地直跑，无 docker）环境在 application-dev.yml 里关闭，避免每 5 分钟报「docker 不可用」。
+  container-log:
+    enabled: ${MONITOR_CONTAINER_LOG_ENABLED:true}

@@ -1,0 +1,174 @@
+--- a/tools/mcp_tool.py
++++ b/tools/mcp_tool.py
+@@ -2328,6 +2328,7 @@
+         "_sampling", "_elicitation",
+         "_registered_tool_names", "_auth_type", "_refresh_lock",
+         "_rpc_lock", "_pending_refresh_tasks",
++        "_http_client",
+         "_pending_call_context",
+         "_lifecycle_started_at", "_last_tool_call_at",
+         "_idle_timeout_seconds", "_max_lifetime_seconds", "_recycled_reason",
+@@ -2338,6 +2339,10 @@
+     def __init__(self, name: str):
+         self.name = name
+         self.session: Optional[Any] = None
++        # The Streamable-HTTP httpx client (mcp >= 1.24.0 path). Stored so
++        # per-call headers (e.g. X-Ontomind-Task-Id) can be injected around a
++        # single tools/call. None outside the HTTP transport's live window.
++        self._http_client: Optional[Any] = None
+         self.tool_timeout: float = _DEFAULT_TOOL_TIMEOUT
+         self._task: Optional[asyncio.Task] = None
+         self._ready = asyncio.Event()
+@@ -3542,6 +3547,7 @@
+             # http_client is provided, so we wrap in async-with.
+             try:
+                 async with httpx.AsyncClient(**client_kwargs) as http_client:
++                    self._http_client = http_client
+                     # Unpacked positionally rather than by fixed arity: mcp
+                     # 1.x yields (read, write, get_session_id) and 2.x yields
+                     # (read, write). This file supports both SDK generations,
+@@ -3572,6 +3578,7 @@
+                 # Streamable-HTTP transport TaskGroup dropped: reconnect
+                 # immediately instead of backoff/park (#66092).
+                 reason = self._reconnect_or_reraise_group(_eg)
++            self._http_client = None
+             return reason
+         else:
+             # Deprecated API (mcp < 1.24.0): manages httpx client internally.
+@@ -5708,6 +5715,98 @@
+         mark_tool_call()
+ 
+ 
++_ontomind_task_id: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
++    "ontomind_task_id", default=None
++)
++
++
++def set_ontomind_task_id(value: Optional[str]) -> None:
++    """Set the per-turn task id used for the ``X-Ontomind-Task-Id`` MCP header.
++
++    Called by the ontomind bridge around ``AIAgent.run_conversation()`` so MCP
++    write tools record their decisions under the same uuid task_id as the
++    chat's root/step decisions. The value is a contextvar, so it is isolated
++    to the calling thread/task and should be cleared (None) after the turn.
++    """
++    try:
++        _ontomind_task_id.set(value if value else None)
++    except Exception:
++        pass
++
++
++_ontomind_user: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
++    "ontomind_user", default=None
++)
++
++
++def set_ontomind_user(value: Optional[str]) -> None:
++    """Set the per-turn end-user username forwarded as the ``X-Ontomind-User`` MCP header.
++
++    Called by the ontomind bridge around ``AIAgent.run_conversation()`` so the MCP
++    server can resolve the real terminal user (instead of the internal service
++    principal) and enforce IAM fine-grained authorization on agent-mediated tool
++    calls. The value is a contextvar, isolated to the calling thread/task, and
++    should be cleared (None) after the turn.
++    """
++    try:
++        _ontomind_user.set(value if value else None)
++    except Exception:
++        pass
++
++
++_ontomind_session_token: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
++    "ontomind_session_token", default=None
++)
++
++
++def set_ontomind_session_token(value: Optional[str]) -> None:
++    """Set the per-turn session token forwarded as the ``X-Ontomind-Session-Token`` MCP header.
++
++    Called by the ontomind bridge around ``AIAgent.run_conversation()`` so the MCP
++    proxy gateway can resolve the real terminal user (server-signed, unforgeable
++    session token) instead of the internal service principal. The value is a
++    contextvar, isolated to the calling thread/task, and should be cleared (None)
++    after the turn.
++    """
++    try:
++        _ontomind_session_token.set(value if value else None)
++    except Exception:
++        pass
++
++
++def _set_mcp_request_header(server: Any, name: str, value: Optional[str]) -> None:
++    """Inject a per-call HTTP header onto the server's transport (no-op if empty).
++
++    The Streamable-HTTP transport holds one httpx client per server; its
++    default headers are merged into every request. Mutating them inside the
++    RPC lock, immediately around a single tools/call, scopes the header to
++    exactly that call. Used to forward the agent's task_id to the MCP server
++    so write-tool decision records join the same task flow as the chat.
++    """
++    if value is None or not str(value).strip():
++        return
++    client = getattr(server, "_http_client", None)
++    headers = getattr(client, "headers", None)
++    if headers is None:
++        return
++    try:
++        headers[name] = str(value)
++    except Exception:
++        pass
++
++
++def _clear_mcp_request_header(server: Any, name: str) -> None:
++    """Remove a per-call HTTP header previously injected by _set_mcp_request_header."""
++    client = getattr(server, "_http_client", None)
++    headers = getattr(client, "headers", None)
++    if headers is None:
++        return
++    try:
++        headers.pop(name, None)
++    except Exception:
++        pass
++
++
+ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float):
+     """Return a sync handler that calls an MCP tool via the background loop.
+ 
+@@ -5716,6 +5815,18 @@
+     """
+ 
+     def _handler(args: dict, **kwargs) -> str:
++        # Per-call task_id forwarded by handle_function_call. Forward it to the
++        # MCP server as a transient X-Ontomind-Task-Id header so backend write
++        # tools can attribute their decision records to the same task flow.
++        # Only the ontomind per-turn uuid task_id (set by the bridge via a
++        # contextvar) is injected here. In subprocess/CLI mode the bridge is not
++        # involved; the uuid arrives instead via the config.yaml
++        # X-Ontomind-Task-Id header, and injecting kwargs["task_id"] (the CLI's
++        # own id) here would clobber it — so we leave the header alone when the
++        # contextvar is unset.
++        task_id = _ontomind_task_id.get()
++        username = _ontomind_user.get()
++        session_token = _ontomind_session_token.get()
+         # Trust-tier gate (security boundary): write-capable tools on
+         # servers configured ``trust: untrusted`` must be approved by the
+         # user before ANY transport work happens — including the lazy
+@@ -5791,9 +5902,18 @@
+                 # task, which doesn't inherit our contextvars) can replay
+                 # it and detect the gateway platform / session for routing.
+                 server._pending_call_context = contextvars.copy_context()
++                _set_mcp_request_header(server, "X-Ontomind-Task-Id", task_id)
++                _set_mcp_request_header(server, "X-Ontomind-User", username)
++                _set_mcp_request_header(server, "X-Ontomind-Session-Token", session_token)
+                 try:
+                     result = await server.session.call_tool(tool_name, arguments=args)
+                 finally:
++                    if task_id:
++                        _clear_mcp_request_header(server, "X-Ontomind-Task-Id")
++                    if username:
++                        _clear_mcp_request_header(server, "X-Ontomind-User")
++                    if session_token:
++                        _clear_mcp_request_header(server, "X-Ontomind-Session-Token")
+                     server._pending_call_context = None
+             # The RPC round-trip completed — the session is demonstrably
+             # healthy at the transport level (even if the tool itself

@@ -1,0 +1,75 @@
+# ray（MDP 作业管理 CRUD）→ 无状态 Deployment，多副本水平扩容，设计 §2.2 / §5。
+# 定时调度器（进程内 APScheduler）拆到 74-ray-scheduler.yaml 单副本——多副本会重复触发同一 cron，
+# 故 CRUD 副本置 RAY_SCHEDULER_ENABLED=false，由 scheduler pod 周期重载 DB 收敛改动（mcp/mcp-syncer 同款拆分）。
+# 注：真正的 Ray head（GCS）在 notebook 服务内（Ray dashboard 8265 + papermill executor 8899），本服务只是作业管理 + 触发代理。
+apiVersion: v1
+kind: Service
+metadata:
+  name: ray
+  namespace: ontomind
+spec:
+  selector: { app: ray }
+  ports: [{ port: 8102, targetPort: 8102 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ray
+  namespace: ontomind
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: ray }
+  template:
+    metadata:
+      labels: { app: ray }
+    spec:
+      securityContext:
+        seccompProfile: { type: Unconfined }
+      containers:
+        - name: ray
+          image: ontomind/ray:latest
+          imagePullPolicy: Always
+          env:
+            # 时区：作业调度日志统一北京时间（notebook 实际执行在 notebook 容器）
+            - { name: TZ, value: "Asia/Shanghai" }
+            - name: RAY_API_URL
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: RAY_API_URL } }
+            - name: RAY_NOTEBOOK_EXECUTOR_URL
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: RAY_NOTEBOOK_EXECUTOR_URL } }
+            - name: RAY_MCP_API_URL
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: RAY_MCP_API_URL } }
+            - name: RAY_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db-secret, key: RAY_DATABASE_URL } }
+            - name: RAY_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-secret, key: RAY_DB_PASSWORD } }
+            - name: RAY_NOTEBOOKS_DIR
+              value: "/notebooks"
+            - name: RAY_MINIO_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: RAY_MINIO_ENDPOINT } }
+            - name: RAY_MINIO_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: RAY_MINIO_ACCESS_KEY } }
+            - name: RAY_MINIO_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: RAY_MINIO_SECRET_KEY } }
+            - name: RAY_MINIO_BUCKET
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: RAY_MINIO_BUCKET } }
+            # 多副本 CRUD：关闭进程内调度器，调度器在 ray-scheduler 单副本 pod
+            - name: RAY_SCHEDULER_ENABLED
+              value: "false"
+          ports: [{ containerPort: 8102 }]
+          volumeMounts:
+            - { name: notebooks, mountPath: /notebooks }
+          readinessProbe:
+            httpGet: { path: /health, port: 8102 }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 8102 }
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests: { memory: 256Mi }
+            limits: { memory: 2Gi }
+      volumes:
+        - name: notebooks
+          persistentVolumeClaim: { claimName: notebooks-data }

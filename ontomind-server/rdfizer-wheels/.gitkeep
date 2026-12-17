@@ -1,0 +1,7 @@
+此目录用于本地暂存 SDM-RDFizer（rdfizer）及其依赖的 Python wheel，类比 rmlmapper/rmlmapper.jar，避免每次构建都从 PyPI 下载。
+
+暂存方式（在任意一台 Linux 机器上执行，wheel 需与目标容器平台匹配）：
+  pip download rdfizer -d ontomind-server/rdfizer-wheels/
+
+生成后的 *.whl 文件已被 .gitignore 忽略（*.whl 规则），不会进入版本库；仅构建机本地使用。
+构建时 Dockerfile 用 --find-links 优先取本地 wheel，缺失的再回退到阿里云 PyPI 镜像。

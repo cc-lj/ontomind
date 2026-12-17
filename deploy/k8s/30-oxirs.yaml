@@ -1,0 +1,64 @@
+# OxiRS 推理引擎 → 单副本 StatefulSet（有状态、无 HA，重启自愈），设计 §6.6。
+# 持久卷 oxirs-data 已在 02-storage.yaml 预建（RWO，可跨节点重挂载）。
+# seccomp:unconfined 对应 compose 的 seccomp:unconfined + TOKIO_WORKER_THREADS:1（设计 §7-7）。
+apiVersion: v1
+kind: Service
+metadata:
+  name: oxirs
+  namespace: ontomind
+spec:
+  clusterIP: None
+  selector: { app: oxirs }
+  ports: [{ port: 50051, targetPort: 50051 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: oxirs
+  namespace: ontomind
+spec:
+  serviceName: oxirs
+  replicas: 1
+  selector:
+    matchLabels: { app: oxirs }
+  template:
+    metadata:
+      labels: { app: oxirs }
+    spec:
+      securityContext:
+        seccompProfile: { type: Unconfined }
+      containers:
+        - name: oxirs
+          image: ontomind/oxirs:latest
+          imagePullPolicy: Always
+          env:
+            - name: OXIRS_PERSISTENCE_PATH
+              value: "/var/lib/oxirs"
+            - name: OXIRS_MAX_MEMORY_MB
+              value: "4096"
+            - name: OXIRS_MAX_BASE_TRIPLES
+              value: "4000000"
+            - name: OXIRS_DEBUG
+              value: "1"
+            - name: TOKIO_WORKER_THREADS
+              value: "1"
+          ports: [{ containerPort: 50051 }]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/oxirs
+          readinessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "nc -z localhost 50051 || exit 1"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          livenessProbe:
+            exec:
+              command: ["/bin/sh", "-c", "nc -z localhost 50051 || exit 1"]
+            initialDelaySeconds: 30
+            periodSeconds: 30
+          resources:
+            requests: { memory: 512Mi }
+            limits: { memory: 6144Mi }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: oxirs-data }

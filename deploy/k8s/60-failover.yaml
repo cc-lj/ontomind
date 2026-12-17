@@ -1,0 +1,239 @@
+# server 主备 failover 控制器（A2 自动化），设计 §12.2 / §10。
+# 独立 Deployment replicas:1，只读监控当前 active StatefulSet 的 readyReplicas，
+# 连续 30s 未就绪 → scale 停主 → 起备 → patch `active=true` label（Service "server" selector 选主）。
+# 单副本 + readiness 门控天然防脑裂；设计 §10 的 Lease（主节点 sidecar 续租）是进一步精化，
+# 此处以「单控制器 + kubelet readiness 判活」达成等效安全（见 README）。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: server-failover
+  namespace: ontomind
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: server-failover
+  namespace: ontomind
+rules:
+  - apiGroups: ["apps"]
+    resources: ["statefulsets", "statefulsets/scale"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["ha-failover-request"]
+    verbs: ["get", "list", "watch", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: server-failover
+  namespace: ontomind
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: server-failover
+subjects:
+  - { kind: ServiceAccount, name: server-failover, namespace: ontomind }
+---
+# 手动切换信号：server（POST /api/v1/ha/failover）写 data.request=nonce，控制器 poll 到后切主并清空。
+# 幂等：控制器按 nonce 去重（见脚本 LAST_REQ）。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ha-failover-request
+  namespace: ontomind
+data:
+  request: ""
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: server-failover-script
+  namespace: ontomind
+data:
+  failover.sh: |
+    #!/bin/bash
+    # server 主备自动 failover（A2 自动化，设计 §12.2 / §10）：
+    #   - Lease 选主（coordination.k8s.io）防滚动升级期间双控制器；
+    #   - 每轮从 STS template label 反推当前主/备，控制器 pod 重启后不再误 failback。
+    set -u
+    NS=ontomind
+    LEASE_NAME=server-failover
+    HOLDER="controller-${HOSTNAME:-$(hostname)}"   # pod 名唯一，作租约持有者标识
+    LEASE_TTL=30          # 租约时长（秒），> 循环周期，失效后可被抢占
+    THRESHOLD=3           # 3 × 10s = 30s 连续未就绪才判死
+    FAIL=0
+    LAST_REQ=""           # 已处理过的手动切换请求 nonce（幂等去重）
+    log() { echo "[$(date -Iseconds)] $*"; }
+
+    # ---- 从 STS template label 反推当前主/备（谁带 active:"true" 谁就是主）----
+    detect_roles() {
+      ACTIVE=""; ACTIVE_ROLE=""; STANDBY=""; STANDBY_ROLE=""
+      for sts in server-primary server-standby; do
+        local role active
+        role=$(kubectl -n "$NS" get sts "$sts" -o jsonpath='{.spec.template.metadata.labels.role}' 2>/dev/null)
+        active=$(kubectl -n "$NS" get sts "$sts" -o jsonpath='{.spec.template.metadata.labels.active}' 2>/dev/null)
+        if [ "$active" = "true" ]; then
+          ACTIVE="$sts"; ACTIVE_ROLE="$role"
+        else
+          STANDBY="$sts"; STANDBY_ROLE="$role"
+        fi
+      done
+      # 兜底：首次部署尚无 active 标记时默认 primary 为 active
+      if [ -z "$ACTIVE" ]; then
+        ACTIVE=server-primary; ACTIVE_ROLE=primary
+        STANDBY=server-standby; STANDBY_ROLE=standby
+      fi
+    }
+
+    # ---- Lease 抢锁：拿到租约才执行 failover；拿不到（他人未过期持有）则旁观 ----
+    acquire_lease() {
+      local now now_iso holder holder_ts holder_epoch
+      now=$(date +%s)
+      now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      read -r holder holder_ts < <(kubectl -n "$NS" get lease "$LEASE_NAME" -o jsonpath='{.spec.holderIdentity} {.spec.renewTime}' 2>/dev/null)
+      if [ -n "$holder" ] && [ "$holder" != "$HOLDER" ]; then
+        holder_epoch=$(date -d "$holder_ts" +%s 2>/dev/null || echo 0)
+        if [ $((now - holder_epoch)) -lt "$LEASE_TTL" ]; then
+          return 1    # 他人持有且未过期 → 我是 follower
+        fi
+      fi
+      cat > /tmp/lease.yaml <<EOF
+    apiVersion: coordination.k8s.io/v1
+    kind: Lease
+    metadata:
+      name: $LEASE_NAME
+      namespace: $NS
+    spec:
+      holderIdentity: "$HOLDER"
+      leaseDurationSeconds: $LEASE_TTL
+      renewTime: "$now_iso"
+    EOF
+      kubectl -n "$NS" apply -f /tmp/lease.yaml >/dev/null 2>&1 || return 1
+      local cur
+      cur=$(kubectl -n "$NS" get lease "$LEASE_NAME" -o jsonpath='{.spec.holderIdentity}' 2>/dev/null)
+      [ "$cur" = "$HOLDER" ]
+    }
+
+    # ---- 手动切换信号（server 写 ConfigMap ha-failover-request.data.request=nonce）----
+    # 返回新 nonce（有未处理请求且与上次不同），否则空串。
+    poll_manual_request() {
+      local req
+      req=$(kubectl -n "$NS" get configmap ha-failover-request -o jsonpath='{.data.request}' 2>/dev/null)
+      req=${req:-}
+      if [ -n "$req" ] && [ "$req" != "$LAST_REQ" ]; then
+        echo "$req"
+      else
+        echo ""
+      fi
+    }
+
+    clear_manual_request() {
+      kubectl -n "$NS" patch configmap ha-failover-request --type=merge \
+        -p '{"data":{"request":""}}' >/dev/null 2>&1 || true
+    }
+
+    do_failover() {
+      log "触发 failover: $ACTIVE($ACTIVE_ROLE) → $STANDBY($STANDBY_ROLE)"
+      # 1) 停主（RWO PVC 释放，防双写）
+      kubectl -n "$NS" scale sts "$ACTIVE" --replicas=0 || true
+      # 2) 等主 pod 完全退出，最长 120s
+      for i in $(seq 1 60); do
+        n=$(kubectl -n "$NS" get pods -l app=server,role="$ACTIVE_ROLE" -o name 2>/dev/null | wc -l)
+        [ "$n" = "0" ] && break
+        sleep 2
+      done
+      # 3) 先改模板再起备：备带 active、旧主摘 active。新 pod 一出生即带正确 label
+      #    （Downward API 文件 /etc/ontomind/ha/active 随 pod 创建生成，模板先行才稳），
+      #    Service "server" selector 也自 pod 就绪起立即命中。
+      kubectl -n "$NS" patch sts "$STANDBY" --type=merge \
+        -p '{"spec":{"template":{"metadata":{"labels":{"active":"true"}}}}}' || true
+      kubectl -n "$NS" patch sts "$ACTIVE" --type=merge \
+        -p '{"spec":{"template":{"metadata":{"labels":{"active":null}}}}}' || true
+      # 4) 起备（新 pod 自带 active=true）
+      kubectl -n "$NS" scale sts "$STANDBY" --replicas=1 || true
+      # 5) 等备就绪（stale tdb.lock 清理在 server 启动钩子内完成，见 Tdb2TenantManager.cleanupStaleLocks）
+      kubectl -n "$NS" rollout status sts "$STANDBY" --timeout=300s || true
+      # 6) 兜底补 pod 级 label（模板已改、pod 应已带 active；幂等，防旧副本残留）
+      pod=$(kubectl -n "$NS" get pods -l app=server,role="$STANDBY_ROLE" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+      if [ -n "$pod" ]; then
+        kubectl -n "$NS" label pod "$pod" active=true --overwrite || true
+      fi
+      log "failover 完成：$STANDBY 已接管"
+    }
+
+    while true; do
+      if ! acquire_lease; then
+        sleep 10
+        continue
+      fi
+
+      detect_roles
+
+      # 手动切换请求优先于健康检查：即使当前 active 就绪，也按请求翻转
+      MANUAL_REQ=$(poll_manual_request)
+      if [ -n "$MANUAL_REQ" ]; then
+        log "收到手动切换请求 ($MANUAL_REQ)，执行切主"
+        do_failover
+        LAST_REQ="$MANUAL_REQ"
+        clear_manual_request
+        FAIL=0
+        sleep 10
+        continue
+      fi
+
+      ready=$(kubectl -n "$NS" get sts "$ACTIVE" -o jsonpath='{.status.readyReplicas}' 2>/dev/null)
+      ready=${ready:-0}
+      if [ "$ready" = "1" ]; then
+        FAIL=0
+        sleep 10
+        continue
+      fi
+
+      FAIL=$((FAIL + 1))
+      log "active($ACTIVE/$ACTIVE_ROLE) 未就绪 ($FAIL/$THRESHOLD)"
+      if [ "$FAIL" -lt "$THRESHOLD" ]; then
+        sleep 10
+        continue
+      fi
+
+      do_failover
+      FAIL=0
+      sleep 10
+    done
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: server-failover
+  namespace: ontomind
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: server-failover }
+  template:
+    metadata:
+      labels: { app: server-failover }
+    spec:
+      serviceAccountName: server-failover
+      containers:
+        - name: controller
+          image: bitnami/kubectl:1.28
+          command: ["/bin/bash", "/scripts/failover.sh"]
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+          resources:
+            requests: { memory: 64Mi }
+            limits: { memory: 128Mi }
+      volumes:
+        - name: script
+          configMap:
+            name: server-failover-script
+            defaultMode: 0755

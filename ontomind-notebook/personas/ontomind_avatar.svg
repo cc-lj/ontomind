@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <!-- 背景：渐变圆形 -->
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#1677ff;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#722ed1;stop-opacity:1" />
+    </linearGradient>
+    <linearGradient id="node" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#52c41a;stop-opacity:1" />
+      <stop offset="100%" style="stop-color:#13c2c2;stop-opacity:1" />
+    </linearGradient>
+  </defs>
+  <circle cx="32" cy="32" r="30" fill="url(#bg)" />
+
+  <!-- 本体图谱：3 个节点 + 连线 -->
+  <!-- 顶部节点 -->
+  <circle cx="32" cy="14" r="5" fill="url(#node)" stroke="#fff" stroke-width="1.5" />
+  <!-- 左下节点 -->
+  <circle cx="16" cy="42" r="5" fill="url(#node)" stroke="#fff" stroke-width="1.5" />
+  <!-- 右下节点 -->
+  <circle cx="48" cy="42" r="5" fill="url(#node)" stroke="#fff" stroke-width="1.5" />
+  <!-- 中心节点（更大） -->
+  <circle cx="32" cy="32" r="6" fill="#fff" stroke="#1677ff" stroke-width="2" />
+
+  <!-- 连线 -->
+  <line x1="32" y1="32" x2="32" y2="14" stroke="#fff" stroke-width="1.5" stroke-linecap="round" />
+  <line x1="32" y1="32" x2="16" y2="42" stroke="#fff" stroke-width="1.5" stroke-linecap="round" />
+  <line x1="32" y1="32" x2="48" y2="42" stroke="#fff" stroke-width="1.5" stroke-linecap="round" />
+  <line x1="16" y1="42" x2="48" y2="42" stroke="#fff" stroke-width="1" stroke-linecap="round" stroke-dasharray="2,2" opacity="0.6" />
+
+  <!-- 中心字母 O (OntoMind) -->
+  <text x="32" y="35" text-anchor="middle" font-family="Arial, sans-serif" font-size="7" font-weight="bold" fill="#1677ff">O</text>
+</svg>

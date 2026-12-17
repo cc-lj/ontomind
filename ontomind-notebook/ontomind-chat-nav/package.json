@@ -1,0 +1,59 @@
+{
+  "name": "ontomind-chat-nav",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Add a history-question outline to the JupyterLab Chat panel",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "scripts": {
+    "build": "npm run build:lib && npm run build:labextension",
+    "build:lib": "tsc",
+    "build:labextension": "jupyter labextension build . --development False",
+    "clean": "rimraf lib static"
+  },
+  "dependencies": {
+    "@jupyterlab/application": "4.6.1"
+  },
+  "devDependencies": {
+    "@jupyter/builder": "^1.2.0",
+    "css-loader": "^6.11.0",
+    "style-loader": "^3.3.4",
+    "typescript": "~5.1.0",
+    "rimraf": "^5.0.0"
+  },
+  "overrides": {
+    "@jupyterlab/apputils": "4.7.1",
+    "@jupyterlab/codeeditor": "4.6.1",
+    "@jupyterlab/core-meta": "4.6.3",
+    "@jupyterlab/coreutils": "6.6.1",
+    "@jupyterlab/docregistry": "4.6.1",
+    "@jupyterlab/nbformat": "4.6.1",
+    "@jupyterlab/observables": "5.6.1",
+    "@jupyterlab/rendermime": "4.6.1",
+    "@jupyterlab/rendermime-interfaces": "3.14.1",
+    "@jupyterlab/services": "7.6.1",
+    "@jupyterlab/settingregistry": "4.6.1",
+    "@jupyterlab/statedb": "4.6.1",
+    "@jupyterlab/statusbar": "4.6.1",
+    "@jupyterlab/translation": "4.6.1",
+    "@jupyterlab/ui-components": "4.6.1",
+    "@lumino/algorithm": "2.0.5",
+    "@lumino/application": "2.4.10",
+    "@lumino/collections": "2.0.5",
+    "@lumino/commands": "2.3.4",
+    "@lumino/coreutils": "2.2.3",
+    "@lumino/disposable": "2.1.6",
+    "@lumino/domutils": "2.0.5",
+    "@lumino/dragdrop": "2.1.9",
+    "@lumino/keyboard": "2.0.5",
+    "@lumino/messaging": "2.0.5",
+    "@lumino/polling": "2.1.6",
+    "@lumino/properties": "2.0.5",
+    "@lumino/signaling": "2.1.6",
+    "@lumino/virtualdom": "2.0.5",
+    "@lumino/widgets": "2.9.0"
+  },
+  "jupyterlab": {
+    "extension": true
+  }
+}

@@ -1,0 +1,154 @@
+.ontomind-git-panel {
+  overflow: auto;
+  padding: 12px;
+  color: var(--jp-ui-font-color1);
+  background: var(--jp-layout-color0);
+}
+
+.ontomind-git-root {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ontomind-git-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ontomind-git-info {
+  font-size: 13px;
+}
+
+.ontomind-git-warn {
+  color: var(--jp-warn-color1, #b8860b);
+}
+
+.ontomind-git-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.ontomind-git-btn {
+  background: var(--jp-layout-color2);
+  border: 1px solid var(--jp-border-color1);
+  color: var(--jp-ui-font-color1);
+  padding: 4px 10px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.ontomind-git-btn.primary {
+  background: var(--jp-brand-color1, #1976d2);
+  color: white;
+  border-color: transparent;
+}
+
+.ontomind-git-btn:hover {
+  filter: brightness(1.05);
+}
+
+.ontomind-git-section {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--jp-ui-font-color2);
+  margin-top: 8px;
+}
+
+.ontomind-git-msg-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ontomind-git-msg-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 6px;
+  border: 1px solid var(--jp-border-color1);
+  border-radius: 2px;
+  background: var(--jp-input-background, var(--jp-layout-color0));
+  color: var(--jp-ui-font-color1);
+  font-family: var(--jp-ui-font-family);
+  font-size: 13px;
+}
+
+.ontomind-git-tree {
+  border: 1px solid var(--jp-border-color1);
+  border-radius: 2px;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--jp-layout-color0);
+  padding: 4px;
+}
+
+.ontomind-git-node {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  line-height: 22px;
+}
+
+.ontomind-git-indent {
+  display: inline-block;
+  flex: 0 0 auto;
+}
+
+.ontomind-git-toggle {
+  cursor: pointer;
+  user-select: none;
+  width: 14px;
+  text-align: center;
+  color: var(--jp-ui-font-color2);
+}
+
+.ontomind-git-label.dir {
+  font-weight: 500;
+}
+
+.ontomind-git-label.file {
+  font-family: var(--jp-code-font-family);
+  font-size: 12px;
+}
+
+.ontomind-git-result {
+  border: 1px solid var(--jp-border-color1);
+  border-radius: 2px;
+  padding: 6px;
+  background: var(--jp-layout-color0);
+  font-size: 12px;
+  white-space: pre-wrap;
+  min-height: 20px;
+}
+
+.ontomind-git-status {
+  border: 1px solid var(--jp-border-color1);
+  border-radius: 2px;
+  padding: 6px;
+  background: var(--jp-layout-color0);
+  font-size: 12px;
+}
+
+.ontomind-git-status pre {
+  margin: 0;
+  padding: 6px;
+  background: var(--jp-layout-color2);
+  max-height: 200px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font-family: var(--jp-code-font-family);
+}
+
+.ontomind-git-status-block {
+  margin-bottom: 8px;
+}
+
+.ontomind-git-status-title {
+  font-weight: 600;
+  color: var(--jp-ui-font-color2);
+  margin-bottom: 2px;
+}

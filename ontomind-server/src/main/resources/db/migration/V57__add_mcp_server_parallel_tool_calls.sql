@@ -1,0 +1,1 @@
+ALTER TABLE tm_mcp_server ADD COLUMN parallel_tool_calls BOOLEAN NOT NULL DEFAULT FALSE;

@@ -1,0 +1,171 @@
+# =============================================================
+# OntoMind Docker 环境配置
+# 专用于 Docker Compose 部署
+# =============================================================
+
+server:
+  port: 17387
+  # k8s 下信任 Ingress/gateway 注入的 X-Forwarded-* 头，还原真实客户端 IP（审计/限流/内部直连判定）。
+  # 单机 nginx 容器同样注入这些头，故两模行为一致。
+  forward-headers-strategy: framework
+
+spring:
+  # PostgreSQL 数据源
+  datasource:
+    url: jdbc:postgresql://${SPRING_DATASOURCE_HOST:postgres}:${SPRING_DATASOURCE_PORT:5432}/${SPRING_DATASOURCE_DB:ontomind}
+    username: ${SPRING_DATASOURCE_USERNAME:ontomind}
+    password: ${SPRING_DATASOURCE_PASSWORD}
+    driver-class-name: org.postgresql.Driver
+    hikari:
+      minimum-idle: ${HIKARI_MINIMUM_IDLE:5}
+      maximum-pool-size: ${HIKARI_MAXIMUM_POOL_SIZE:20}
+      idle-timeout: ${HIKARI_IDLE_TIMEOUT:30000}
+      connection-timeout: ${HIKARI_CONNECTION_TIMEOUT:10000}
+      max-lifetime: ${HIKARI_MAX_LIFETIME:900000}
+      leak-detection-threshold: ${HIKARI_LEAK_DETECTION_THRESHOLD:30000}
+      validation-timeout: ${HIKARI_VALIDATION_TIMEOUT:3000}
+
+  # JPA 配置（ddl-auto 用 none：schema 完全由 Flyway 管理，Hibernate 不再碰 schema。
+  # 相比 update 省掉每次启动的全库 diff ALTER，相比 validate 省掉读全库元数据的校验开销）
+  jpa:
+    hibernate:
+      ddl-auto: none
+    show-sql: false
+    properties:
+      hibernate:
+        format_sql: false
+        # 关闭 JDBC DatabaseMetaData 探测后，Hibernate 无法自动探测方言，必须显式指定 dialect。
+        # （allow_jdbc_metadata_access=false 时，不设 dialect 会抛 "Unable to determine Dialect without JDBC metadata"）
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+        boot:
+          allow_jdbc_metadata_access: false
+
+  # Flyway 数据库迁移
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+
+  # Redis 配置
+  data:
+    redis:
+      host: ${SPRING_DATA_REDIS_HOST:redis}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      password: ${SPRING_DATA_REDIS_PASSWORD:}
+
+# JWT 配置
+app:
+  jwt:
+    secret: ${JWT_SECRET}
+    expiration-ms: ${JWT_EXPIRATION_MS:86400000}
+    issuer: ontomind-platform
+  # 可逆凭据加密密钥：生产环境强制配置，未配置时启动报错（详见 CryptoConfig）
+  encryption:
+    key: ${ENCRYPTION_KEY:}
+
+# Agent 服务配置
+agent:
+  base-url: ${AGENT_SERVICE_URL:http://ontomind-agent:8000}
+  service-url: ${AGENT_SERVICE_URL:http://ontomind-agent:8000}
+
+# Jena TDB2 配置
+jena:
+  tdb2:
+    storage-path: ${JENA_TDB2_STORAGE_PATH:/app/tdb2}
+    compact:
+      java-home: ${JENA_TDB2_COMPACT_JAVA_HOME:}
+      classpath: '${JENA_TDB2_COMPACT_CLASSPATH:/app/exploded/BOOT-INF/lib/*:/app/exploded/BOOT-INF/classes}'
+      timeout-minutes: ${JENA_TDB2_COMPACT_TIMEOUT_MINUTES:360}
+    bullload:
+      java-home: ${JENA_TDB2_BULLLOAD_JAVA_HOME:}
+      classpath: '${JENA_TDB2_BULLLOAD_CLASSPATH:/app/exploded/BOOT-INF/lib/*:/app/exploded/BOOT-INF/classes}'
+      # 单次总超时/输出停滞阈值/装载器类型已改为系统配置参数 tdb2.bulk-load.timeout-minutes / stall-timeout-minutes / loader（后台可调），不再走 yml
+      jvm-args: '${JENA_TDB2_BULLLOAD_JVM_ARGS:-Xms512m -XX:+UseParallelGC}'
+      # TDB2 块缓存大小（块数，8KB/块）：默认读 5000(40MB)/写 1000(8MB) 太小，大库建 GPOS/GOSP 散列索引随机落盘退化。
+      # 调大到读 150000(≈1.2GB)/写 75000(≈600MB)；0 = 用 Jena 默认。经 tdb2:settings 文件下发给子进程。
+      block-read-cache-size: ${JENA_TDB2_BULLLOAD_BLOCK_READ_CACHE_SIZE:150000}
+      block-write-cache-size: ${JENA_TDB2_BULLLOAD_BLOCK_WRITE_CACHE_SIZE:75000}
+
+# Fuseki 配置（嵌入式模式 - Docker 环境禁用，避免 Jetty 版本冲突）
+fuseki:
+  dataset: ${FUSEKI_DATASET:ontomind}
+  embedded:
+    enabled: ${FUSEKI_EMBEDDED_ENABLED:false}
+    port: ${FUSEKI_EMBEDDED_PORT:3030}
+
+# 日志配置
+logging:
+  level:
+    root: WARN
+    com.ontomind: INFO
+    # GaussDB JDBC 驱动对每个非 gaussdb URL 都会打 WARN "The URL ... is illegal to connect"（对
+    # jdbc:mysql:// 等非 GaussDB 源属无害噪音），压到 ERROR 避免误导排查真实连接错误
+    com.huawei.gaussdb.jdbc: ERROR
+  file:
+    name: /app/logs/application.log
+  logback:
+    rollingpolicy:
+      max-file-size: 100MB
+      max-history: 7
+      total-size-cap: 1GB
+
+# OxiRS 推理引擎配置
+oxirs:
+  enabled: ${OXIRS_ENABLED:true}
+  grpc:
+    host: ${OXIRS_GRPC_HOST:oxirs}
+    port: ${OXIRS_GRPC_PORT:50051}
+    # 1GB：与 OxiRS MAX_MESSAGE_BYTES 对齐，允许数百 MB 分量单发。
+    max-inbound-message-size: 1073741824
+  fc:
+    enabled: ${OXIRS_FC_ENABLED:true}
+    engine: ${OXIRS_FC_ENGINE:jena}
+    # Jena FC 兜底推理超时（秒）。仅 OxiRS 不可用时触发，
+    # 大数据量下 Jena FC 极慢（140K 三元组已需 300s+），建议优先保证 OxiRS 可用。
+    jena-timeout-seconds: ${OXIRS_FC_JENA_TIMEOUT:300}
+    # OxiRS 前向链单次 gRPC 请求超时（秒）。大数据块可能 >10 分钟；
+    # 推理锁等待超时自动 ≥ 本值 + 120s，避免锁超时先于 gRPC deadline 打断在途推理。
+    forward-chain-deadline-seconds: ${OXIRS_FC_DEADLINE:900}
+  # Pellet OWL-DL + SWRL 推理物化
+  pellet:
+    lock-timeout-seconds: ${OXIRS_PELLET_LOCK_TIMEOUT:300}
+    tdb2-read-timeout-seconds: ${OXIRS_PELLET_TDB2_READ_TIMEOUT:120}
+    # max-materialize-triples 已改为系统配置 reasoning.max-materialize-triples（DB 后台可调，见 V128 迁移）
+  bc:
+    enabled: ${OXIRS_BC_ENABLED:false}
+    timeout-ms: 500
+    max-depth: 10
+    promotion:
+      enabled: ${OXIRS_BC_PROMOTION_ENABLED:false}
+      threshold: ${OXIRS_BC_PROMOTION_THRESHOLD:100}
+  incremental:
+    enabled: ${OXIRS_INCREMENTAL_ENABLED:false}
+  # 大批量推理自动分批配置
+  batch:
+    # 单批最大三元组数，超过自动按主体(Subject)分组拆批发给 OxiRS。
+    # 1GB frame + 4GB OxiRS 内存下可单发数百万条；须与 OxiRS 端 OXIRS_MAX_BASE_TRIPLES 配套
+    # （建议服务端略大于客户端，给 schema/TBox/默认值注入留余量）。
+    # 单图串行推理可正常处理；若遇到 OxiRS 单次超时，可运行时调小（超时也会自动拆半重试一次）。
+    max-triples-per-batch: ${OXIRS_BATCH_MAX_TRIPLES:3000000}
+    # 单请求字节预算（< 服务端 1GB frame）。实际有效预算 = frame - max(8MB, frame/8) ≈ 896MB，
+    # 给 schema/TBox 推断/默认值注入留余量；长字面量下按条数切块仍可能超字节预算，故双约束。
+    max-block-bytes: ${OXIRS_BATCH_MAX_BLOCK_BYTES:1073741824}
+
+# NeSyS 符号验证器配置
+nesys:
+  enabled: ${NESYS_ENABLED:false}
+  max-correction-rounds: 3
+  strict-mode: ${NESYS_STRICT_MODE:false}
+
+# 安全配置
+security:
+  permit-all: false
+
+# 文件存储配置（Docker 环境）
+file:
+  storage:
+    default-strategy: ${FILE_STORAGE_DEFAULT_STRATEGY:minio}
+    local:
+      base-dir: /app/storage
+      public-url-prefix: ""
+  upload:
+    dir: /app/uploads

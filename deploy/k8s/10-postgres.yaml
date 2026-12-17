@@ -1,0 +1,168 @@
+# PostgreSQL → CloudNativePG 主从（1 主 2 从），应用走 -rw 端点（设计 §6.1）。
+# 前置：集群内已装 CloudNativePG Operator（kubectl apply -f cnpg 发行 manifest）。
+# 依赖：db-secret（username/password 键供 CNPG 固定 app 凭据）、minio-secret（备份写 MinIO）。
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: postgres
+  namespace: ontomind
+spec:
+  instances: 3                # 1 主 2 从
+  imageName: ghcr.io/cloudnative-pg/postgresql:16.4
+  bootstrap:
+    initdb:
+      database: ontomind
+      owner: ontomind
+      secret:
+        name: db-secret      # 要求含 username / password 键（见 01-secrets.example.yaml）
+  storage:
+    size: 100Gi
+    storageClass: longhorn    # 部署参数：块存储，主从切换不丢数据
+  walStorage:
+    size: 10Gi
+    storageClass: longhorn
+  postgresql:
+    parameters:
+      max_connections: "200"
+      shared_buffers: "512MB"
+      # Polaris 元数据同步建表触发 15025 参数的巨型 IN 查询 → LLVM JIT + 并行 worker 撑爆内存。
+      # 与 docker-compose 一致：关 JIT + 关并行 gather。
+      jit: "off"
+      max_parallel_workers_per_gather: "0"
+  resources:
+    requests:
+      memory: 512Mi
+    limits:
+      # 原 2Gi 不够：一次超大 IN 查询即可 OOM。默认 4G，按宿主机余量可再调。
+      memory: 4Gi
+  backup:
+    barmanObjectStore:
+      destinationPath: "s3://ontomind-backups/"     # 桶需在 MinIO 预建
+      endpointURL: "http://ontomind-minio:9000"
+      s3Credentials:
+        accessKeyId:
+          name: minio-secret
+          key: FILE_STORAGE_MINIO_ACCESS_KEY
+        secretAccessKey:
+          name: minio-secret
+          key: FILE_STORAGE_MINIO_SECRET_KEY
+      wal:
+        compression: gzip
+---
+# init SQL：建 polaris 独立库 + mdp_ 表（与 compose 的 docker-entrypoint-initdb.d 等价）。
+# polaris 库用 psql 的 \gexec 幂等建库，mdp_ 表 CREATE TABLE IF NOT EXISTS 幂等。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init-sql
+  namespace: ontomind
+data:
+  init-mdp-db.sql: |
+    CREATE TABLE IF NOT EXISTS mdp_notebook (
+        id              VARCHAR(64) PRIMARY KEY,
+        tenant_id       VARCHAR(64) NOT NULL,
+        name            VARCHAR(300) NOT NULL,
+        description     TEXT,
+        jupyter_path    VARCHAR(500),
+        default_datasource_id VARCHAR(64),
+        polaris_catalog_ref VARCHAR(200),
+        status          VARCHAR(20) DEFAULT 'draft',
+        created_by      VARCHAR(100),
+        created_at      TIMESTAMP DEFAULT NOW(),
+        updated_at      TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS mdp_polaris_sync_log (
+        id              SERIAL PRIMARY KEY,
+        source_type     VARCHAR(30) NOT NULL,
+        source_id       VARCHAR(255) NOT NULL,
+        polaris_ref     VARCHAR(500) NOT NULL,
+        last_synced_at  TIMESTAMP DEFAULT NOW(),
+        UNIQUE(source_type, source_id)
+    );
+    CREATE TABLE IF NOT EXISTS mdp_notebook_model_config (
+        notebook_id     VARCHAR(64) PRIMARY KEY,
+        provider_id     VARCHAR(64) NOT NULL,
+        model_id        VARCHAR(200) NOT NULL,
+        updated_at      TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS mdp_ray_job (
+        id              VARCHAR(64) PRIMARY KEY,
+        tenant_id       VARCHAR(64) NOT NULL,
+        name            VARCHAR(300) NOT NULL,
+        job_type        VARCHAR(30) NOT NULL DEFAULT 'NOTEBOOK_SCHEDULE',
+        notebook_id     VARCHAR(64),
+        parameters_json TEXT,
+        config_json     TEXT,
+        status          VARCHAR(20) DEFAULT 'pending',
+        progress        INTEGER DEFAULT 0,
+        result_json     TEXT,
+        error_message   TEXT,
+        ray_job_id      VARCHAR(200),
+        schedule_cron   VARCHAR(100),
+        schedule_enabled BOOLEAN DEFAULT FALSE,
+        started_at      TIMESTAMP,
+        completed_at    TIMESTAMP,
+        created_by      VARCHAR(100),
+        created_at      TIMESTAMP DEFAULT NOW(),
+        updated_at      TIMESTAMP DEFAULT NOW()
+    );
+    CREATE TABLE IF NOT EXISTS mdp_audit_log (
+        id              SERIAL PRIMARY KEY,
+        tenant_id       VARCHAR(64) NOT NULL,
+        user_id         VARCHAR(100) NOT NULL,
+        action          VARCHAR(50) NOT NULL,
+        resource        VARCHAR(500) NOT NULL,
+        mcp_tool        VARCHAR(100),
+        source          VARCHAR(50) NOT NULL,
+        client_ip       VARCHAR(50),
+        created_at      TIMESTAMP DEFAULT NOW()
+    );
+    CREATE INDEX IF NOT EXISTS idx_mdp_audit_user ON mdp_audit_log(user_id);
+    CREATE INDEX IF NOT EXISTS idx_mdp_audit_created ON mdp_audit_log(created_at);
+    CREATE INDEX IF NOT EXISTS idx_mdp_ray_job_status ON mdp_ray_job(status);
+    CREATE INDEX IF NOT EXISTS idx_mdp_notebook_tenant ON mdp_notebook(tenant_id);
+  init-polaris-db.sql: |
+    SELECT 'CREATE DATABASE polaris'
+    WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'polaris')
+    \gexec
+---
+# 一次性 init Job：等 postgres-rw 就绪后建 polaris 库 + mdp_ 表。
+# 幂等，可重复跑；Flyway 的 tm_ 核心表由 server 启动时迁移，不在本 Job 内。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: postgres-init
+  namespace: ontomind
+spec:
+  backoffLimit: 5
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: wait-db
+          image: postgres:16-alpine
+          env:
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: db-secret, key: password } }
+          command: ["/bin/sh", "-c"]
+          args:
+            - "until pg_isready -h postgres-rw -p 5432 -U ontomind; do sleep 3; done"
+      containers:
+        - name: init
+          image: postgres:16-alpine
+          env:
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: db-secret, key: password } }
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              psql -h postgres-rw -p 5432 -U ontomind -d ontomind -f /sql/init-mdp-db.sql
+              psql -h postgres-rw -p 5432 -U ontomind -d postgres -f /sql/init-polaris-db.sql
+              echo "postgres init OK"
+          volumeMounts:
+            - name: sql
+              mountPath: /sql
+      volumes:
+        - name: sql
+          configMap:
+            name: postgres-init-sql

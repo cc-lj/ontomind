@@ -1,0 +1,396 @@
+# server(Java) → 方案 A 主备（active-passive），设计 §6.4 / D6。
+# 硬约束：Jena TDB2 单写（tdb.lock），只能主备不能双活。两个 StatefulSet 共用同一 RWO PVC
+# （server-tdb2 / server-storage），切主时 primary scale=0 → standby scale=1，由 60-failover 控制器翻转。
+# 角色经 pod label 传递：`role: active` 由 Service "server" selector 选主；
+# 进程读自身角色用 Downward API 把 label 挂成文件（不能用 env，env 在 pod 启动后不可变）。
+#
+# server 手动切换（POST /api/v1/ha/failover）只写一个 ConfigMap 信号 `ha-failover-request`，
+# 真正的切主动作（scale / patch label / Lease）仍在 failover 控制器（60-failover.yaml）手里。
+# 专用 ServiceAccount + 最小 RBAC（仅 get/patch/update 单个 ConfigMap）。
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: server
+  namespace: ontomind
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: server-ha-signal
+  namespace: ontomind
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["ha-failover-request"]
+    verbs: ["get", "patch", "update"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: server-ha-signal
+  namespace: ontomind
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: server-ha-signal
+subjects:
+  - { kind: ServiceAccount, name: server, namespace: ontomind }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: server
+  namespace: ontomind
+spec:
+  selector: { app: server, active: "true" }
+  ports: [{ port: 17387, targetPort: 17387 }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: server-primary
+  namespace: ontomind
+spec:
+  clusterIP: None
+  selector: { app: server, role: primary }
+  ports: [{ port: 17387, targetPort: 17387 }]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: server-standby
+  namespace: ontomind
+spec:
+  clusterIP: None
+  selector: { app: server, role: standby }
+  ports: [{ port: 17387, targetPort: 17387 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: server-primary
+  namespace: ontomind
+spec:
+  serviceName: server-primary
+  replicas: 1
+  selector:
+    matchLabels: { app: server, role: primary }
+  template:
+    metadata:
+      labels: { app: server, role: primary, active: "true" }
+    spec:
+      securityContext:
+        seccompProfile: { type: Unconfined }
+      terminationGracePeriodSeconds: 60
+      serviceAccountName: server
+      containers:
+        - name: server
+          image: ontomind/server:latest
+          imagePullPolicy: Always
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: "docker"
+            - name: SPRING_DATASOURCE_HOST
+              value: "postgres-rw"
+            - name: SPRING_DATASOURCE_PORT
+              value: "5432"
+            - name: SPRING_DATASOURCE_DB
+              value: "ontomind"
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom: { secretKeyRef: { name: db-secret, key: SPRING_DATASOURCE_USERNAME } }
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-secret, key: SPRING_DATASOURCE_PASSWORD } }
+            - name: SPRING_DATA_REDIS_HOST
+              value: "redis"
+            - name: SPRING_DATA_REDIS_PORT
+              value: "6379"
+            - name: SPRING_DATA_REDIS_PASSWORD
+              valueFrom: { secretKeyRef: { name: redis-secret, key: SPRING_DATA_REDIS_PASSWORD } }
+            - name: REDIS_SENTINELS
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: REDIS_SENTINELS } }
+            - name: REDIS_MASTER_NAME
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: REDIS_MASTER_NAME } }
+            - name: JENA_TDB2_STORAGE_PATH
+              value: "/app/tdb2"
+            - name: PIPELINE_INSTANCE_DIR
+              value: "/app/pipeline-instance"
+            - name: FUSEKI_EMBEDDED_ENABLED
+              value: "false"
+            - name: FUSEKI_EMBEDDED_PORT
+              value: "3030"
+            - name: FUSEKI_DATASET
+              value: "ontomind"
+            - name: FUSEKI_URL
+              value: "http://server:3030"
+            - name: FILE_STORAGE_LOCAL_BASE_DIR
+              value: "/app/storage"
+            - name: FILE_STORAGE_MINIO_ENDPOINT
+              value: "http://ontomind-minio:9000"
+            - name: FILE_STORAGE_MINIO_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: FILE_STORAGE_MINIO_ACCESS_KEY } }
+            - name: FILE_STORAGE_MINIO_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: FILE_STORAGE_MINIO_SECRET_KEY } }
+            - name: FILE_STORAGE_MINIO_BUCKET
+              value: "ontomind-files"
+            - name: NOTEBOOKS_PATH
+              value: "/app/notebooks"
+            - name: JUPYTERHUB_PATH
+              value: "/app/jupyterhub"
+            - name: REDIS_DATA_PATH
+              value: "/app/redis-data"
+            - name: BACKUP_DEFAULT_DIR
+              value: "/app/backups"
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: agent-secret, key: JWT_SECRET } }
+            - name: ENCRYPTION_KEY
+              valueFrom: { secretKeyRef: { name: agent-secret, key: ENCRYPTION_KEY } }
+            - name: AGENT_SERVICE_URL
+              value: "http://agent:8000"
+            - name: MCP_PLATFORM_SERVICE_URL
+              value: "http://mcp:8101"
+            - name: OXIRS_GRPC_HOST
+              value: "oxirs"
+            - name: OXIRS_GRPC_PORT
+              value: "50051"
+            - name: OXIRS_ENABLED
+              value: "true"
+            - name: OXIRS_BC_ENABLED
+              value: "true"
+            - name: OXIRS_BATCH_MAX_TRIPLES
+              value: "3000000"
+            - name: OXIRS_BATCH_MAX_BLOCK_BYTES
+              value: "1073741824"
+            - name: OXIRS_FC_JENA_TIMEOUT
+              value: "300"
+            - name: JAVA_OPTS
+              value: "-Xms512m -XX:MaxRAMPercentage=25 -XX:+UseG1GC -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=1g -Dio.netty.noPreferDirect=true -Dio.netty.allocator.type=unpooled"
+            - name: PIPELINE_RMLMAPPER_HEAP
+              value: "4g"
+            # 实例化 pipeline 最大并发数已改为系统配置参数「生成引擎并发数」，运行时保存即生效（默认 2，无需 env）
+            - name: PIPELINE_RMLMAPPER_TIMEOUT
+              value: "3600"
+            - name: PIPELINE_SDMRDFIZER_COMMAND
+              value: "python3 -m rdfizer"
+            - name: MCP_SECURITY_ENABLED
+              value: "true"
+            - name: MCP_API_KEY
+              valueFrom: { secretKeyRef: { name: agent-secret, key: MCP_API_KEY } }
+            - name: MCP_ENABLED_TOOLS
+              value: ""
+          ports: [{ containerPort: 17387 }]
+          volumeMounts:
+            - { name: tdb2, mountPath: /app/tdb2 }
+            - { name: pipeline, mountPath: /app/pipeline-instance }
+            - { name: storage, mountPath: /app/storage }
+            - { name: notebooks, mountPath: /app/notebooks }
+            - { name: jupyterhub, mountPath: /app/jupyterhub }
+            - { name: logs, mountPath: /app/logs }
+            - { name: backups, mountPath: /app/backups }
+            - { name: redis-data, mountPath: /app/redis-data }
+            - { name: ha-role, mountPath: /etc/ontomind/ha, readOnly: true }
+          startupProbe:
+            httpGet: { path: /actuator/health, port: 17387 }
+            failureThreshold: 60
+            periodSeconds: 5
+          readinessProbe:
+            httpGet: { path: /actuator/health, port: 17387 }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /actuator/health, port: 17387 }
+            initialDelaySeconds: 120
+            periodSeconds: 30
+          resources:
+            requests: { memory: 512Mi }
+            limits: { memory: 28Gi }
+      volumes:
+        - name: tdb2
+          persistentVolumeClaim: { claimName: server-tdb2 }
+        - name: pipeline
+          persistentVolumeClaim: { claimName: server-pipeline }
+        - name: storage
+          persistentVolumeClaim: { claimName: server-storage }
+        - name: notebooks
+          persistentVolumeClaim: { claimName: notebooks-data }
+        - name: jupyterhub
+          persistentVolumeClaim: { claimName: jupyterhub-data }
+        - name: logs
+          emptyDir: {}
+        - name: backups
+          emptyDir: {}
+        - name: redis-data
+          emptyDir: {}
+        - name: ha-role
+          downwardAPI:
+            items:
+              - path: role
+                fieldRef:
+                  fieldPath: "metadata.labels['role']"
+              - path: active
+                fieldRef:
+                  fieldPath: "metadata.labels['active']"
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: server-standby
+  namespace: ontomind
+spec:
+  serviceName: server-standby
+  replicas: 0
+  selector:
+    matchLabels: { app: server, role: standby }
+  template:
+    metadata:
+      labels: { app: server, role: standby }
+    spec:
+      securityContext:
+        seccompProfile: { type: Unconfined }
+      terminationGracePeriodSeconds: 60
+      serviceAccountName: server
+      containers:
+        - name: server
+          image: ontomind/server:latest
+          imagePullPolicy: Always
+          env:
+            - name: SPRING_PROFILES_ACTIVE
+              value: "docker"
+            - name: SPRING_DATASOURCE_HOST
+              value: "postgres-rw"
+            - name: SPRING_DATASOURCE_PORT
+              value: "5432"
+            - name: SPRING_DATASOURCE_DB
+              value: "ontomind"
+            - name: SPRING_DATASOURCE_USERNAME
+              valueFrom: { secretKeyRef: { name: db-secret, key: SPRING_DATASOURCE_USERNAME } }
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-secret, key: SPRING_DATASOURCE_PASSWORD } }
+            - name: SPRING_DATA_REDIS_HOST
+              value: "redis"
+            - name: SPRING_DATA_REDIS_PORT
+              value: "6379"
+            - name: SPRING_DATA_REDIS_PASSWORD
+              valueFrom: { secretKeyRef: { name: redis-secret, key: SPRING_DATA_REDIS_PASSWORD } }
+            - name: REDIS_SENTINELS
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: REDIS_SENTINELS } }
+            - name: REDIS_MASTER_NAME
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: REDIS_MASTER_NAME } }
+            - name: JENA_TDB2_STORAGE_PATH
+              value: "/app/tdb2"
+            - name: PIPELINE_INSTANCE_DIR
+              value: "/app/pipeline-instance"
+            - name: FUSEKI_EMBEDDED_ENABLED
+              value: "false"
+            - name: FUSEKI_EMBEDDED_PORT
+              value: "3030"
+            - name: FUSEKI_DATASET
+              value: "ontomind"
+            - name: FUSEKI_URL
+              value: "http://server:3030"
+            - name: FILE_STORAGE_LOCAL_BASE_DIR
+              value: "/app/storage"
+            - name: FILE_STORAGE_MINIO_ENDPOINT
+              value: "http://ontomind-minio:9000"
+            - name: FILE_STORAGE_MINIO_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: FILE_STORAGE_MINIO_ACCESS_KEY } }
+            - name: FILE_STORAGE_MINIO_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: FILE_STORAGE_MINIO_SECRET_KEY } }
+            - name: FILE_STORAGE_MINIO_BUCKET
+              value: "ontomind-files"
+            - name: NOTEBOOKS_PATH
+              value: "/app/notebooks"
+            - name: JUPYTERHUB_PATH
+              value: "/app/jupyterhub"
+            - name: REDIS_DATA_PATH
+              value: "/app/redis-data"
+            - name: BACKUP_DEFAULT_DIR
+              value: "/app/backups"
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: agent-secret, key: JWT_SECRET } }
+            - name: ENCRYPTION_KEY
+              valueFrom: { secretKeyRef: { name: agent-secret, key: ENCRYPTION_KEY } }
+            - name: AGENT_SERVICE_URL
+              value: "http://agent:8000"
+            - name: MCP_PLATFORM_SERVICE_URL
+              value: "http://mcp:8101"
+            - name: OXIRS_GRPC_HOST
+              value: "oxirs"
+            - name: OXIRS_GRPC_PORT
+              value: "50051"
+            - name: OXIRS_ENABLED
+              value: "true"
+            - name: OXIRS_BC_ENABLED
+              value: "true"
+            - name: OXIRS_BATCH_MAX_TRIPLES
+              value: "3000000"
+            - name: OXIRS_BATCH_MAX_BLOCK_BYTES
+              value: "1073741824"
+            - name: OXIRS_FC_JENA_TIMEOUT
+              value: "300"
+            - name: JAVA_OPTS
+              value: "-Xms512m -XX:MaxRAMPercentage=25 -XX:+UseG1GC -XX:MaxMetaspaceSize=256m -XX:MaxDirectMemorySize=1g -Dio.netty.noPreferDirect=true -Dio.netty.allocator.type=unpooled"
+            - name: PIPELINE_RMLMAPPER_HEAP
+              value: "4g"
+            # 实例化 pipeline 最大并发数已改为系统配置参数「生成引擎并发数」，运行时保存即生效（默认 2，无需 env）
+            - name: PIPELINE_RMLMAPPER_TIMEOUT
+              value: "3600"
+            - name: PIPELINE_SDMRDFIZER_COMMAND
+              value: "python3 -m rdfizer"
+            - name: MCP_SECURITY_ENABLED
+              value: "true"
+            - name: MCP_API_KEY
+              valueFrom: { secretKeyRef: { name: agent-secret, key: MCP_API_KEY } }
+            - name: MCP_ENABLED_TOOLS
+              value: ""
+          ports: [{ containerPort: 17387 }]
+          volumeMounts:
+            - { name: tdb2, mountPath: /app/tdb2 }
+            - { name: pipeline, mountPath: /app/pipeline-instance }
+            - { name: storage, mountPath: /app/storage }
+            - { name: notebooks, mountPath: /app/notebooks }
+            - { name: jupyterhub, mountPath: /app/jupyterhub }
+            - { name: logs, mountPath: /app/logs }
+            - { name: backups, mountPath: /app/backups }
+            - { name: redis-data, mountPath: /app/redis-data }
+            - { name: ha-role, mountPath: /etc/ontomind/ha, readOnly: true }
+          startupProbe:
+            httpGet: { path: /actuator/health, port: 17387 }
+            failureThreshold: 60
+            periodSeconds: 5
+          readinessProbe:
+            httpGet: { path: /actuator/health, port: 17387 }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /actuator/health, port: 17387 }
+            initialDelaySeconds: 120
+            periodSeconds: 30
+          resources:
+            requests: { memory: 512Mi }
+            limits: { memory: 28Gi }
+      volumes:
+        - name: tdb2
+          persistentVolumeClaim: { claimName: server-tdb2 }
+        - name: pipeline
+          persistentVolumeClaim: { claimName: server-pipeline }
+        - name: storage
+          persistentVolumeClaim: { claimName: server-storage }
+        - name: notebooks
+          persistentVolumeClaim: { claimName: notebooks-data }
+        - name: jupyterhub
+          persistentVolumeClaim: { claimName: jupyterhub-data }
+        - name: logs
+          emptyDir: {}
+        - name: backups
+          emptyDir: {}
+        - name: redis-data
+          emptyDir: {}
+        - name: ha-role
+          downwardAPI:
+            items:
+              - path: role
+                fieldRef:
+                  fieldPath: "metadata.labels['role']"
+              - path: active
+                fieldRef:
+                  fieldPath: "metadata.labels['active']"

@@ -1,0 +1,68 @@
+# =============================================================
+# OntoMind Server - Docker Ignore
+# =============================================================
+
+# ---- Version Control ----
+.git
+.gitignore
+
+# ---- IDE & Editor ----
+.idea
+.vscode
+*.iml
+*.ipr
+*.iws
+.project
+.classpath
+.settings
+*.swp
+*.swo
+
+# ---- Build Artifacts ----
+target/
+*.class
+*.jar
+*.war
+# 华为 GaussDB JDBC 驱动（不在 Maven Central，jar 已随仓库入库 lib/gaussdbjdbc.jar）
+# 需放行进构建上下文，供 Dockerfile.deps / docker/arm64/server/Dockerfile install-file 进 Maven 仓库
+!lib/gaussdbjdbc.jar
+
+# ---- 大件二进制：移出主构建上下文，改由 compose additional_contexts 命名上下文挂载 ----
+# （rmlmapper.jar 191MB / rdfizer-wheels 67MB；见 docker-compose.yml 的 ontomind-server.additional_contexts）
+rmlmapper/
+rdfizer-wheels/
+
+# ---- Runtime Data (EXCLUDE) ----
+storage/
+logs/
+*.log
+
+# ---- Environment & Secrets ----
+.env
+.env.*
+*.pem
+*.key
+
+# ---- Test Files ----
+test/
+tests/
+*.test.*
+*.spec.*
+
+# ---- Documentation ----
+*.md
+!README.md
+
+# ---- Docker Files ----
+Dockerfile*
+docker-compose*
+.dockerignore
+
+# ---- OS Files ----
+.DS_Store
+Thumbs.db
+
+# ---- Temporary ----
+tmp/
+*.tmp
+*.bak

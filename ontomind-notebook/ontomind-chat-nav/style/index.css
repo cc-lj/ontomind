@@ -1,0 +1,112 @@
+/* ============================================================
+   ontomind-chat-nav — 历史提问目录样式
+   ============================================================ */
+
+.ontomind-nav {
+  position: absolute;
+  /* 36px 避开面板顶部工具栏（Lumino 工具栏约 28px），浮在消息区左上角 */
+  top: 36px;
+  left: 8px;
+  z-index: 2000;
+}
+
+.ontomind-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 12px;
+  border: 1px solid var(--jp-border-color1);
+  background: var(--jp-layout-color1);
+  color: var(--jp-ui-font-color1);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.85;
+  outline: none;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
+}
+
+.ontomind-nav-btn:hover {
+  opacity: 1;
+  background: var(--jp-layout-color2);
+}
+
+.ontomind-nav-list {
+  position: absolute;
+  top: 34px;
+  left: 0;
+  width: 300px;
+  max-height: 380px;
+  overflow-y: auto;
+  background: var(--jp-layout-color1);
+  border: 1px solid var(--jp-border-color1);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ontomind-nav-item {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  padding: 4px 6px;
+  border-radius: 3px;
+  cursor: pointer;
+  color: var(--jp-ui-font-color1);
+  font-size: var(--jp-ui-font-size1);
+  line-height: 1.4;
+}
+
+.ontomind-nav-item:hover {
+  background: var(--jp-layout-color2);
+}
+
+.ontomind-nav-idx {
+  flex-shrink: 0;
+  min-width: 20px;
+  text-align: center;
+  font-weight: 600;
+  color: var(--jp-ui-font-color2);
+}
+
+.ontomind-nav-text {
+  flex-grow: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ontomind-nav-time {
+  flex-shrink: 0;
+  font-size: var(--jp-ui-font-size0);
+  color: var(--jp-ui-font-color2);
+}
+
+.ontomind-nav-empty {
+  padding: 12px;
+  text-align: center;
+  color: var(--jp-ui-font-color2);
+  font-size: var(--jp-ui-font-size1);
+}
+
+@keyframes ontomind-nav-flash {
+  0% {
+    box-shadow: 0 0 0 2px var(--jp-brand-color1);
+  }
+  100% {
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+.ontomind-nav-highlight {
+  animation: ontomind-nav-flash 1.5s ease-out;
+}

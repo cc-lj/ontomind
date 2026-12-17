@@ -1,0 +1,17 @@
+# 单命名空间 ontomind（规模小，多命名空间徒增 RBAC/网络策略成本，见设计 §12.4）。
+# JupyterHub 用户 pod 也落 ontomind（与 mcp 共享 notebooks-data RWX 卷，保 notebook→MinIO 同步链路），
+# 故 jupyter-users 命名空间当前仅预留、暂未使用（将来 notebook 侧实现「保存即双写 MinIO」后可启用隔离）。
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ontomind
+  labels:
+    app.kubernetes.io/part-of: ontomind
+---
+# 预留：网络策略隔离用户 pod（需 notebook 侧 MinIO 双写落地后才启用）
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: jupyter-users
+  labels:
+    app.kubernetes.io/part-of: ontomind

@@ -1,0 +1,90 @@
+# =============================================================
+# MinIO 分布式集群（Operator + Tenant CRD）
+# 规格：4 服务器 × 每台 2 盘 = 8 盘，纠删码默认 EC:4（可用容量 ≈ 总盘容量一半）
+#
+# 前置：先安装 MinIO Operator（见 MIGRATION.md 第 0 节）
+#
+# 字段以实际安装的 Operator 版本为准，可用下面命令核对：
+#   kubectl explain tenant.spec
+#   kubectl explain tenant.spec.pools
+# =============================================================
+
+# ---- 命名空间 ----
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ontomind
+---
+# ---- MinIO 根账号凭据（对应 compose 里的 MINIO_ROOT_USER / MINIO_ROOT_PASSWORD）----
+# 应用层（server / agent / dots / mcp / ray）目前都直接用根账号访问，这里保持一致。
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ontomind-minio-creds
+  namespace: ontomind
+type: Opaque
+stringData:
+  accesskey: minioadmin          # 生产务必改成强凭据，并同步改应用侧 Secret
+  secretkey: minioadmin
+---
+# ---- Tenant（分布式集群定义）----
+apiVersion: minio.min.io/v2
+kind: Tenant
+metadata:
+  name: ontomind-minio
+  namespace: ontomind
+spec:
+  # 与 docker/docker-compose.yml 里 minio 服务保持同一镜像版本
+  image: minio/minio:RELEASE.2025-09-07T16-13-09Z
+  imagePullPolicy: IfNotPresent
+
+  # 服务器池：4 服务器 × 每台 2 卷 = 8 盘（满足纠删码最小 4 盘 + 节点级高可用）
+  pools:
+    - name: pool-0
+      servers: 4
+      volumesPerServer: 2
+      # 每卷一个独立 PVC。ReadWriteOnce 即可：每个盘只被一个 pod 独占挂载，
+      # 不需要共享文件系统（区别于 agent/dots 的技能卷）。
+      volumeClaimTemplate:
+        apiVersion: v1
+        kind: persistentvolumeclaims
+        metadata:
+          name: data
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 100Gi      # 每盘容量；8 盘 EC:4 时可用 ≈ 400Gi
+          # 按集群实际存储类改：local-path / openebs-hostpath / longhorn / 云 CSI
+          # 提示：为真正的节点级高可用，各盘尽量落在不同节点/不同物理盘上。
+          storageClassName: standard
+
+  mountPath: /export
+
+  # 关闭自动签发证书：先走 HTTP，TLS 后续由 Ingress 或 Operator 证书补齐
+  requestAutoCert: false
+
+  # 引用上面创建的根账号凭据
+  credsSecret:
+    name: ontomind-minio-creds
+
+  # 并行拉起 4 个 pod，加速启动
+  podManagementPolicy: Parallel
+
+  # 启动时自动创建业务 bucket（对齐 compose 里的 ontomind-files）
+  features:
+    buckets:
+      - name: ontomind-files
+        region: us-east-1
+        objectLock: false
+
+# =============================================================
+# Operator 会自动创建三个 Service（在 ontomind 命名空间内）：
+#   ontomind-minio-hl       headless（pod 间通信）
+#   ontomind-minio          MinIO S3 API（9000）
+#   ontomind-minio-console  控制台（9090）
+# 应用侧把 *_MINIO_ENDPOINT 指到 http://ontomind-minio.ontomind.svc:9000 即可。
+# 控制台临时访问：
+#   kubectl -n ontomind port-forward svc/ontomind-minio-console 9090:9090
+# =============================================================

@@ -1,0 +1,228 @@
+syntax = "proto3";
+
+// gRPC 服务路径 = `package.Service/Method`，必须与 OxiRS 服务端 proto 完全一致。
+// OxiRS 服务端 (ontomind-agent/lib/oxirs-src) 的 proto 现为 `package oxirs;`，
+// 这里保持一致，否则客户端请求路径 /com.ontomind.oxirs.OxiRSReasoner/... 在
+// 服务端会因无对应实现而返回 UNIMPLEMENTED。
+// 注意：Java 生成类仍落在 com.ontomind.oxirs.grpc 包（由下方 java_package 指定），
+// 修改此处 package 不影响任何 Java 源码的 import。
+package oxirs;
+
+option java_multiple_files = true;
+option java_package = "com.ontomind.oxirs.grpc";
+option java_outer_classname = "OxiRSProto";
+
+// ============================================================
+// OxiRS 推理服务 gRPC 协议
+// ============================================================
+
+service OxiRSReasoner {
+
+  // ---- 前向链推理 (替代 Jena GenericRuleReasoner) ----
+  rpc ForwardChain(ForwardChainRequest) returns (ForwardChainResponse);
+
+  // ---- 反向链推理 (SPARQL 查询时按需执行) ----
+  rpc BackwardChain(BackwardChainRequest) returns (BackwardChainResponse);
+
+  // ---- 增量事实更新 (数据加载/定时调度时调用) ----
+  rpc IncrementalUpdate(IncrementalUpdateRequest) returns (IncrementalUpdateResponse);
+
+  // ---- 规则管理 ----
+  rpc RegisterRules(RegisterRulesRequest) returns (RegisterRulesResponse);
+  rpc RemoveRules(RemoveRulesRequest) returns (RemoveRulesResponse);
+
+  // ---- 健康检查 ----
+  rpc HealthCheck(HealthCheckRequest) returns (HealthCheckResponse);
+}
+
+// ============================================================
+// 通用类型
+// ============================================================
+
+message Triple {
+  string subject = 1;    // IRI 或 BlankNode
+  string predicate = 2;  // IRI
+  string object = 3;     // IRI / Literal / BlankNode
+  bool is_literal = 4;   // object 是否为字面量
+  string datatype = 5;   // 字面量数据类型 IRI (如 xsd:string)，非字面量时为空
+  string language = 6;   // 语言标签 (如 zh-CN)，无标签时为空
+}
+
+message Rule {
+  string id = 1;
+  string name = 2;
+  string swrl_text = 3;         // SWRL 原文 (如 "Customer(?x) ^ hasAge(?x, ?age) ^ swrlb:greaterThan(?age, 18) -> Adult(?x)")
+  string jena_rule_text = 4;    // Jena 规则格式 (如 "[ruleName: (?x rdf:type :Customer) (?x :hasAge ?age) greaterThan(?age, 18) -> (?x rdf:type :Adult)]")
+  RuleClassification classification = 5;
+  // 可选聚合：head 对象为聚合结果（count/sum/avg/mean/min/max），按 head 的 subject/predicate 分组
+  AggregateSpec aggregate = 6;
+}
+
+// 聚合规格（对规则 body 绑定做分组归约）
+message AggregateSpec {
+  string func = 1;   // count | sum | avg | mean | min | max
+  string arg = 2;    // 带 '?' 前缀的变量名（如 "?score"）；count 时为空
+}
+
+enum RuleClassification {
+  FC = 0;  // 前向链规则
+  BC = 1;  // 反向链规则
+}
+
+message Binding {
+  string variable = 1;
+  string value = 2;
+}
+
+message BindingSet {
+  repeated Binding bindings = 1;
+}
+
+// ============================================================
+// 前向链
+// ============================================================
+
+message ForwardChainRequest {
+  repeated Triple base_triples = 1;
+  repeated Rule fc_rules = 2;
+  int32 max_iterations = 3;     // 最大迭代轮次 (默认 100)
+  bool incremental_mode = 4;    // 是否增量模式 (仅处理新增三元组)
+  int64 max_bindings_per_rule = 5; // 每规则中间绑定数上限，0=用引擎默认(10M)
+}
+
+message ForwardChainResponse {
+  bool success = 1;
+  repeated Triple inferred_triples = 2;
+  int32 iterations = 3;         // 实际迭代轮次
+  int64 elapsed_ms = 4;
+  string error_message = 5;
+  // Per-rule inferred triples for provenance tracking.
+  // Each entry maps a single SWRL rule to the triples it derived.
+  // Old clients ignore this field (proto3 default = empty list).
+  repeated RuleInferredTriples per_rule_inferred = 6;
+  // Per-block partial aggregates (streaming aggregation): caller accumulates these
+  // across blocks to compute the final count/sum/avg/min/max per group.
+  repeated RuleAggregate aggregates = 7;
+  // 本次请求中因 max_bindings 守卫（单规则中间绑定数超限）被整条跳过的规则 id。
+  // 空 = 没有规则被守卫跳过；此时 0 推断就是「规则未命中」，调用方无需再猜测。
+  repeated string skipped_max_bindings_rule_ids = 8;
+  // 引擎实际生效的单规则中间绑定上限（含引擎默认值）。0 = 服务端未上报（旧版本）。
+  int64 effective_max_bindings_per_rule = 9;
+  // true = 内部时间预算到期后的部分结果：已完成规则产生的 inferred_triples / per_rule_inferred /
+  // aggregates 已随响应返回（success 仍为 true），调用方应接受这部分结果并对 timed_out_rule_ids 降级处理。
+  bool partial = 10;
+  // 因时间预算到期未能完成求值的规则 id（SWRL Imp IRI）；仅在 partial=true 时有意义。
+  repeated string timed_out_rule_ids = 11;
+}
+
+// Per-block partial aggregate result (streaming aggregation).
+message RuleAggregate {
+  string func = 1;             // count | sum | avg | mean | min | max
+  string group_subject = 2;    // 分组键：head subject（resolved）
+  string group_predicate = 3;  // 分组键：head predicate（resolved）
+  int64 count = 4;             // 本块该组绑定数（count / avg 用）
+  double sum = 5;              // 本块该组求和（sum / avg 用）
+  double min = 6;              // 本块该组最小值（min 用）
+  double max = 7;              // 本块该组最大值（max 用）
+}
+
+// Per-rule provenance: which rule produced which inferred triples.
+message RuleInferredTriples {
+  string rule_id = 1;                // SWRL rule IRI (e.g. ":Rule_ScoreCalc")
+  string rule_name = 2;              // Human-readable rule name
+  repeated Triple inferred_triples = 3;  // Triples derived solely by this rule
+  // Number of head derivations whose fact already existed in the base set
+  // (matched-but-not-new). Allows clients to compute matched = inferred + already_known.
+  int64 already_known_count = 4;
+  // The actual already-known triples (matched-but-not-new), for matched-subject
+  // listing and provenance attribution. Empty when already_known_count == 0.
+  repeated Triple already_known_triples = 5;
+}
+
+// ============================================================
+// 反向链
+// ============================================================
+
+message BackwardChainRequest {
+  repeated string goals = 1;           // 目标图模式 (如 "?x <http://ex.org#pattern> \"待支付\"")
+  repeated Triple base_facts = 2;      // TDB2 中提取的相关基础事实 (裁剪后)
+  repeated Rule bc_rules = 3;          // 适用的 BC 规则
+  reserved 4;                          // 废弃: known_bindings（服务端从未使用，已移除）
+  int32 max_depth = 5;                 // 最大证明深度 (默认 10)
+  int32 timeout_ms = 6;                // 超时限制 (默认 500ms)
+}
+
+message BackwardChainResponse {
+  bool success = 1;
+  repeated BindingSet results = 2;
+  repeated string proof_trace = 3;     // 证明步骤 (可解释性)
+  int64 elapsed_ms = 4;
+  string error_message = 5;
+}
+
+// ============================================================
+// 增量更新
+// ============================================================
+
+message IncrementalUpdateRequest {
+  enum UpdateType {
+    ADD = 0;
+    REMOVE = 1;
+  }
+  UpdateType type = 1;
+  repeated Triple triples = 2;
+  string graph_uri = 3;         // 所属命名图
+}
+
+message IncrementalUpdateResponse {
+  bool success = 1;
+  repeated Triple fc_inferred = 2;    // FC 规则新增推断
+  int32 bc_rules_affected = 3;         // 受影响的 BC 规则数
+  int64 elapsed_ms = 4;
+  string error_message = 5;
+}
+
+// ============================================================
+// 规则管理
+// ============================================================
+
+message RegisterRulesRequest {
+  repeated Rule rules = 1;
+  string graph_uri = 2;
+}
+
+message RegisterRulesResponse {
+  bool success = 1;
+  int32 registered_count = 2;
+  string error_message = 3;
+}
+
+message RemoveRulesRequest {
+  repeated string rule_ids = 1;
+  string graph_uri = 2;
+}
+
+message RemoveRulesResponse {
+  bool success = 1;
+  int32 removed_count = 2;
+  string error_message = 3;
+}
+
+// ============================================================
+// 健康检查
+// ============================================================
+
+message HealthCheckRequest {}
+
+message HealthCheckResponse {
+  bool healthy = 1;
+  string version = 2;
+  int64 uptime_seconds = 3;
+  int32 fc_rules_count = 4;
+  int32 bc_rules_count = 5;
+  int64 fact_count = 6;
+  // 服务端推理请求硬上限（供客户端按精确契约切块，避免客户端/服务端各自硬编码而漂移）。
+  // 0 = 服务端未上报（旧版本），客户端回退到本地 oxirs.batch.* 配置。
+  int64 max_base_triples = 7;
+  int64 max_message_bytes = 8;
+}

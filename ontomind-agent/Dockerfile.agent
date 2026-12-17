@@ -1,0 +1,221 @@
+# =============================================================
+# OntoMind Agent Service Dockerfile
+# 本体智能体服务：Hermes 自然语言对话、技能管理
+# Target: Linux x86_64 + Debian Bookworm
+# =============================================================
+#
+# Hermes CLI 安装策略 (install-hermes.sh 多源回退):
+#   1. 腾讯 CDN 官方安装脚本 (res.hermesagent.org.cn)
+#   2. 备选 CDN 官方安装脚本 (res1.hermesagent.org.cn)
+#   3. Gitee 源码克隆安装
+# 安装失败不阻断构建，仅 chat 功能不可用
+# =============================================================
+
+ARG PYTHON_BASE=ontomind/python-base:latest
+FROM ${PYTHON_BASE}
+
+LABEL maintainer="OntoMind Team"
+LABEL description="OntoMind Platform - Agent Service (Hermes)"
+LABEL version="1.0.0"
+
+# Base image (ontomind/python-base) already provides:
+#   - Debian apt mirror (Aliyun)
+#   - curl, ca-certificates, git, unzip
+#   - uv (pip accelerator)
+
+# Copy pre-built Hermes wheel (built by prepare-hermes.sh)
+# Agent does not need JDK, RMLMapper, or oxirs from lib/
+COPY ontomind-agent/lib/hermes_agent-*.whl /tmp/
+# Copy requirements early — merged with hermes install into ONE layer to reduce dup deps
+COPY ontomind-agent/requirements-agent.txt /tmp/requirements-agent.txt
+
+# Create non-root user
+RUN groupadd -r ontomind && useradd -r -g ontomind -m -d /home/ontomind ontomind && \
+    mkdir -p /home/ontomind/.hermes && chown -R ontomind:ontomind /home/ontomind
+
+# uv is pre-installed in base image (ontomind/python-base)
+
+# Hermes CLI installation + Agent deps (MERGED into ONE layer to reduce size)
+# ⚠️  SIZE: Merging hermes venv + agent deps into single RUN avoids duplicate deps
+#    between hermes and agent (e.g. openai, pydantic). Two layers → ~426MB, one → ~350MB.
+# Priority: 1) Pre-built wheel  2) CDN installer  3) Gitee clone
+ARG INSTALL_HERMES=true
+ARG HERMES_API_KEY=""
+ARG HERMES_API_BASE="https://api.openai.com/v1"
+ARG HERMES_MODEL="gpt-4o-mini"
+
+COPY ontomind-agent/scripts/install-hermes.sh /tmp/install-hermes.sh
+
+# ⚠️ UV_LINK_MODE=copy：uv 默认从 cache 硬链接文件到 site-packages，在 BuildKit
+# cache mount（--mount=type=cache,id=uv-cache）下硬链接会在镜像层提交时断裂，
+# 导致 uvicorn/pydantic 等包的 .py 文件变成 0 字节、`python -m uvicorn` 静默退出 0。
+# 强制 copy 避免此问题。
+RUN --mount=type=cache,id=uv-cache,target=/root/.cache/uv \
+    HERMES_VENV="/home/ontomind/.hermes/hermes-agent/venv" && \
+    HERMES_HOME="/home/ontomind/.hermes" && \
+    export HERMES_VENV HERMES_HOME UV_LINK_MODE=copy && \
+    # === Phase 1: Install Hermes ===
+    if [ "$INSTALL_HERMES" = "true" ]; then \
+        if ls /tmp/hermes_agent-*.whl >/dev/null 2>&1; then \
+            echo "==> Installing Hermes from pre-built wheel" && \
+            python3 -m venv "$HERMES_VENV" && \
+            uv pip install --python "$HERMES_VENV/bin/python" \
+                /tmp/hermes_agent-*.whl \
+                -i https://mirrors.aliyun.com/pypi/simple \
+                --trusted-host mirrors.aliyun.com && \
+            rm /tmp/hermes_agent-*.whl && \
+            printf '#!/bin/bash\nHERMES_VENV="%s"\nexport HERMES_HOME="%s"\nexec "$HERMES_VENV/bin/python" -m hermes_cli.main "$@"\n' "$HERMES_VENV" "$HERMES_HOME" > /usr/local/bin/hermes && \
+            chmod +x /usr/local/bin/hermes && \
+            echo "Hermes installed from pre-built wheel"; \
+        else \
+            echo "==> Pre-built wheel not found, using install script" && \
+            chmod +x /tmp/install-hermes.sh && \
+            HERMES_INSTALL_DIR=/tmp/hermes-install \
+            HERMES_TARGET_USER=ontomind \
+            HOME=/home/ontomind \
+            bash /tmp/install-hermes.sh \
+            && echo "Hermes installation succeeded" \
+            || echo "WARNING: Hermes installation failed - chat feature will be unavailable"; \
+        fi; \
+        rm -f /tmp/install-hermes.sh; \
+        mkdir -p "$HERMES_HOME" && \
+        if [ ! -f "$HERMES_HOME/config.yaml" ]; then \
+            echo "model:" > "$HERMES_HOME/config.yaml" && \
+            echo "  provider: openai" >> "$HERMES_HOME/config.yaml" && \
+            echo "  model: '${HERMES_MODEL}'" >> "$HERMES_HOME/config.yaml" && \
+            echo "  api_key: '\${HERMES_API_KEY}'" >> "$HERMES_HOME/config.yaml" && \
+            echo "  base_url: '\${HERMES_API_BASE}'" >> "$HERMES_HOME/config.yaml" && \
+            echo "" >> "$HERMES_HOME/config.yaml" && \
+            echo "mcp_servers:" >> "$HERMES_HOME/config.yaml" && \
+            echo "  ontomind-kb:" >> "$HERMES_HOME/config.yaml" && \
+            echo "    transport: http" >> "$HERMES_HOME/config.yaml" && \
+            echo "    url: 'http://ontomind-server:17387/mcp'" >> "$HERMES_HOME/config.yaml" && \
+            echo "    description: \"OntoMind 本体知识库\"" >> "$HERMES_HOME/config.yaml" && \
+            echo "    timeout: 600" >> "$HERMES_HOME/config.yaml" && \
+            echo "" >> "$HERMES_HOME/config.yaml" && \
+            echo "disabled_toolsets: [tts]" >> "$HERMES_HOME/config.yaml" && \
+            echo "max_turns: 90" >> "$HERMES_HOME/config.yaml"; \
+        fi; \
+    else \
+        echo "Hermes installation skipped (set INSTALL_HERMES=true to enable)"; \
+        rm -f /tmp/install-hermes.sh; \
+    fi && \
+    # === Phase 2: Install MCP SDK into Hermes venv ===
+    # mcp 2.0.0 implements MCP 2026-07-28 (stateless); its HTTP stack moved httpx->httpx2
+    # (tools/mcp_tool.py imports httpx2 by name). No starlette here: client-only, and
+    # pinning hermes' starlette==1.3.1 would clobber the agent's fastapi==0.115.0 stack.
+    if [ -d "$HERMES_VENV" ]; then \
+        uv pip install --python "$HERMES_VENV/bin/python" \
+            "mcp==2.0.0" \
+            "httpx2==2.7.0" \
+            -i https://mirrors.aliyun.com/pypi/simple \
+            --trusted-host mirrors.aliyun.com \
+        && echo "MCP SDK installed into Hermes venv" \
+        || echo "WARNING: MCP SDK installation failed - MCP tools will be unavailable"; \
+    fi && \
+    # === Phase 3: Install agent dependencies into SAME venv (shared env, saves ~200MB) ===
+    if [ -f "$HERMES_VENV/bin/pip" ]; then \
+        echo "==> Installing agent deps into Hermes venv (shared env)" && \
+        uv pip install --python "$HERMES_VENV/bin/python" \
+            -r /tmp/requirements-agent.txt \
+            -i https://mirrors.aliyun.com/pypi/simple \
+            --trusted-host mirrors.aliyun.com && \
+        ln -sf "$HERMES_VENV/bin/uvicorn" "$HERMES_VENV/bin/python" /usr/local/bin/; \
+    else \
+        echo "==> Hermes venv not found, installing agent deps system-wide" && \
+        uv pip install --system -r /tmp/requirements-agent.txt \
+            -i https://mirrors.aliyun.com/pypi/simple \
+            --trusted-host mirrors.aliyun.com; \
+    fi && \
+    rm -f /tmp/requirements-agent.txt && \
+    # === Phase 3.5: 离线关键依赖硬校验（客户内网无法联网，运行时装不了） ===
+    # python-docx/lxml/openpyxl 若缺失，agent 会在对话时临时 pip install —— 内网直接失败。
+    # pandas/numpy/pymysql 是 skill 数据分析脚本（如月报核查 report.py）的运行时依赖，
+    # 客户内网同样装不了，必须预装进镜像。依赖装在 $HERMES_VENV 里，必须用 venv 的
+    # python 校验。Phase 3 的 `ln -sf` 是二次软链，而 venv/bin/python 本身软链到基础解释器，
+    # PATH 解析会越过 pyvenv.cfg 回落到系统 site-packages，导致误判缺失（此前的 build 即因此失败）。
+    # 缺失即中断构建，避免交付缺依赖镜像。
+    PY_VERIFY="python"; \
+    [ -x "$HERMES_VENV/bin/python" ] && PY_VERIFY="$HERMES_VENV/bin/python"; \
+    "$PY_VERIFY" -c "import docx, lxml, openpyxl, numpy, pandas, pymysql, matplotlib, seaborn, plotly, scipy, sklearn, pyarrow, pyiceberg" || { \
+        echo "FATAL: python-docx/lxml/openpyxl/pandas/numpy/pymysql/matplotlib/seaborn/plotly/scipy/sklearn/pyarrow/pyiceberg missing from image (报告转word+数据分析 离线能力将不可用)"; \
+        exit 1; \
+    } && \
+    echo "==> offline-critical libs verified (python-docx/lxml/openpyxl/pandas/numpy/pymysql/matplotlib/seaborn/plotly/scipy/sklearn/pyarrow/pyiceberg)" && \
+    # === Phase 4: Aggressive cleanup (shared across hermes + agent installs) ===
+    echo "==> Cleaning __pycache__, tests, dist-info docs from site-packages..." && \
+    for SPDIR in "/usr/local/lib/python3.11/site-packages" "$HERMES_VENV/lib/python3.11/site-packages"; do \
+        if [ -d "$SPDIR" ]; then \
+            find "$SPDIR" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true; \
+            find "$SPDIR" -type d -name "tests" -exec rm -rf {} + 2>/dev/null || true; \
+            find "$SPDIR" -type d -name "test" -exec rm -rf {} + 2>/dev/null || true; \
+            find "$SPDIR" -type f -name "*.pyc" -delete 2>/dev/null || true; \
+            find "$SPDIR" -type f -name "*.pyo" -delete 2>/dev/null || true; \
+            find "$SPDIR" -type d -name "docs" -exec rm -rf {} + 2>/dev/null || true; \
+            find "$SPDIR" -type d -name "examples" -exec rm -rf {} + 2>/dev/null || true; \
+        fi; \
+    done && \
+    # Clean venv docs/man (shrink image; pip cache lives in the build cache mount)
+    rm -rf "$HERMES_VENV"/share/doc/* 2>/dev/null || true; \
+    rm -rf "$HERMES_VENV"/share/man/* 2>/dev/null || true; \
+    echo "==> Cleanup complete" && \
+    mkdir -p /home/ontomind/.hermes/user-skills && \
+    chown -R ontomind:ontomind /home/ontomind/.hermes
+
+# Copy skills into Hermes skills directory
+COPY --chown=ontomind:ontomind docs/hermes-skill/ontomind-kb/ /home/ontomind/.hermes/skills/ontomind-kb/
+COPY --chown=ontomind:ontomind docs/hermes-skill/docx-template-toolkit/ /home/ontomind/.hermes/skills/docx-template-toolkit/
+
+# Restore official optional skills (Hermes 0.16+)
+# Copy to ~/.hermes/optional-skills/ (NOT site-packages/ — excluded by EXCLUDED_SKILL_DIRS)
+COPY ontomind-agent/lib/optional-skills/ /tmp/optional-skills/
+RUN if [ -d /tmp/optional-skills ] && [ -d /home/ontomind/.hermes/hermes-agent/venv ]; then \
+        TARGET=/home/ontomind/.hermes/optional-skills; \
+        cp -a /tmp/optional-skills "$TARGET"; \
+        chown -R ontomind:ontomind "$TARGET"; \
+        export HERMES_OPTIONAL_SKILLS="$TARGET"; \
+        echo "Restoring official skills from $TARGET..."; \
+        HERMES_HOME=/home/ontomind/.hermes \
+            HERMES_OPTIONAL_SKILLS="$TARGET" \
+            /home/ontomind/.hermes/hermes-agent/venv/bin/python -m hermes_cli.main \
+            skills repair-official --restore all --yes 2>&1 || \
+            echo "WARNING: Skill restore failed (non-fatal)"; \
+        chown -R ontomind:ontomind /home/ontomind/.hermes; \
+        rm -rf /tmp/optional-skills; \
+    else \
+        echo "No optional skills to restore (run prepare-hermes.sh first)"; \
+    fi
+
+WORKDIR /app
+
+# ⚠️  SIZE: .dockerignore now excludes **/tests/, **/website/, **/infographic/,
+#    **/apps/bootstrap-installer/, **/apps/desktop/ — saves ~99MB in COPY src/
+COPY --chown=ontomind:ontomind ontomind-agent/src/ src/
+COPY --chown=ontomind:ontomind ontomind-agent/agent_main.py .
+COPY --chown=ontomind:ontomind ontomind-agent/pyproject.toml .
+
+# Create necessary directories
+RUN mkdir -p /app/logs && chown -R ontomind:ontomind /app
+
+# Ensure ontomind user can find and execute hermes + uvicorn in venv
+ENV HERMES_VENV="/home/ontomind/.hermes/hermes-agent/venv"
+ENV PATH="${HERMES_VENV}/bin:/usr/local/bin:/home/ontomind/.local/bin:${PATH}"
+ENV HERMES_HOME="/home/ontomind/.hermes"
+
+USER ontomind
+
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+ENV TZ=Asia/Shanghai
+
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD curl -f http://localhost:8000/health || exit 1
+
+EXPOSE 8000
+
+CMD ["python", "-m", "uvicorn", "agent_main:app", \
+     "--host", "0.0.0.0", \
+     "--port", "8000", \
+     "--timeout-keep-alive", "900", \
+     "--timeout-graceful-shutdown", "30", \
+     "--forwarded-allow-ips", "*"]

@@ -1,0 +1,100 @@
+# agent（Hermes 对话）→ 无状态 Deployment，多副本水平扩容，设计 §2.2 / §5。
+# 状态已外部化：会话 Redis 镜像 + 取消 Redis 标志 + A2A TaskStore Redis（与 dots 共享 hermes.py），
+# 无本 pod 调度器（schedule 由 Java 后端 /agent-schedules 触发回连），故多副本无重复推送/选主需求。
+# 技能（~/.hermes/skills）由 MinIO agent-skills/ 前缀兜底、启动拉回，emptyDir 本地缓存；
+# 长期记忆（~/.hermes/memories）落 PVC（agent-memories，已转 RWX 供多副本共享）。
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent
+  namespace: ontomind
+spec:
+  selector: { app: agent }
+  ports: [{ port: 8000, targetPort: 8000 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent
+  namespace: ontomind
+spec:
+  replicas: 3
+  selector:
+    matchLabels: { app: agent }
+  template:
+    metadata:
+      labels: { app: agent }
+    spec:
+      securityContext:
+        fsGroup: 999            # 须与镜像内 ontomind 系统用户 GID 一致（useradd -r），部署时核对
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: agent
+          image: ontomind/agent:latest
+          imagePullPolicy: Always
+          env:
+            - name: SERVER_API_URL
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: SERVER_API_URL } }
+            - name: ONTOMIND_MCP_URL
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: ONTOMIND_MCP_URL } }
+            - name: JWT_SECRET
+              valueFrom: { secretKeyRef: { name: agent-secret, key: JWT_SECRET } }
+            - name: ENVIRONMENT
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: ENVIRONMENT } }
+            - name: LOG_LEVEL
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: LOG_LEVEL } }
+            - name: HERMES_API_KEY
+              valueFrom: { secretKeyRef: { name: agent-secret, key: HERMES_API_KEY } }
+            - name: HERMES_API_BASE
+              valueFrom: { secretKeyRef: { name: agent-secret, key: HERMES_API_BASE } }
+            - name: HERMES_MODEL
+              valueFrom: { secretKeyRef: { name: agent-secret, key: HERMES_MODEL } }
+            - name: MCP_API_KEY
+              valueFrom: { secretKeyRef: { name: agent-secret, key: MCP_API_KEY } }
+            - name: AGENT_MINIO_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: AGENT_MINIO_ENDPOINT } }
+            - name: AGENT_MINIO_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: AGENT_MINIO_ACCESS_KEY } }
+            - name: AGENT_MINIO_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: AGENT_MINIO_SECRET_KEY } }
+            - name: AGENT_MINIO_BUCKET
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: AGENT_MINIO_BUCKET } }
+            - name: AGENT_MINIO_PREFIX
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: AGENT_MINIO_PREFIX } }
+            - name: JUPYTERHUB_API_URL
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: JUPYTERHUB_API_URL } }
+            - name: JUPYTERHUB_SERVICE_TOKEN
+              valueFrom: { secretKeyRef: { name: jupyterhub-secret, key: JUPYTERHUB_SERVICE_TOKEN } }
+            - name: REDIS_URL
+              valueFrom: { secretKeyRef: { name: redis-secret, key: REDIS_URL } }
+            - name: REDIS_PASSWORD
+              valueFrom: { secretKeyRef: { name: redis-secret, key: REDIS_PASSWORD } }
+            - name: REDIS_SENTINELS
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: REDIS_SENTINELS } }
+            - name: REDIS_MASTER_NAME
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: REDIS_MASTER_NAME } }
+          ports: [{ containerPort: 8000 }]
+          volumeMounts:
+            - { name: memories, mountPath: /home/ontomind/.hermes/memories }
+            - { name: skills, mountPath: /home/ontomind/.hermes/skills }
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 60
+            periodSeconds: 30
+          resources:
+            requests: { memory: 128Mi }
+            limits: { memory: 5Gi }
+          # preStop 排空在途 SSE/HTTP 连接后再收 SIGTERM（设计 §5.5：preStop + 优雅退出 + gracePeriod 三者缺一）
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-c", "sleep 5"]
+      volumes:
+        - name: memories
+          persistentVolumeClaim: { claimName: agent-memories }
+        - name: skills
+          emptyDir: {}

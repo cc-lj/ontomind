@@ -1,0 +1,62 @@
+{
+  "name": "ontomind-git",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Sync the current notebook to a private Git repository",
+  "main": "lib/index.js",
+  "types": "lib/index.d.ts",
+  "scripts": {
+    "build": "npm run build:lib && npm run build:labextension",
+    "build:lib": "tsc",
+    "build:labextension": "jupyter labextension build . --development False",
+    "clean": "rimraf lib static"
+  },
+  "dependencies": {
+    "@jupyterlab/application": "4.6.3",
+    "@jupyterlab/apputils": "4.7.3",
+    "@jupyterlab/coreutils": "6.6.3",
+    "@jupyterlab/filebrowser": "4.6.3",
+    "@jupyterlab/launcher": "4.6.3",
+    "@jupyterlab/services": "7.6.3",
+    "@jupyterlab/ui-components": "4.6.3",
+    "@lumino/widgets": "2.9.0"
+  },
+  "devDependencies": {
+    "@jupyter/builder": "^1.2.0",
+    "css-loader": "^6.11.0",
+    "style-loader": "^3.3.4",
+    "typescript": "~5.1.0",
+    "rimraf": "^5.0.0"
+  },
+  "jupyterlab": {
+    "extension": true
+  },
+  "overrides": {
+    "@jupyterlab/codeeditor": "4.6.3",
+    "@jupyterlab/core-meta": "4.6.3",
+    "@jupyterlab/docmanager": "4.6.3",
+    "@jupyterlab/docregistry": "4.6.3",
+    "@jupyterlab/nbformat": "4.6.3",
+    "@jupyterlab/observables": "5.6.3",
+    "@jupyterlab/rendermime": "4.6.3",
+    "@jupyterlab/rendermime-interfaces": "3.14.3",
+    "@jupyterlab/settingregistry": "4.6.3",
+    "@jupyterlab/statedb": "4.6.3",
+    "@jupyterlab/statusbar": "4.6.3",
+    "@jupyterlab/translation": "4.6.3",
+    "@lumino/algorithm": "2.0.5",
+    "@lumino/application": "2.4.10",
+    "@lumino/collections": "2.0.5",
+    "@lumino/commands": "2.3.4",
+    "@lumino/coreutils": "2.2.3",
+    "@lumino/disposable": "2.1.6",
+    "@lumino/domutils": "2.0.5",
+    "@lumino/dragdrop": "2.1.9",
+    "@lumino/keyboard": "2.0.5",
+    "@lumino/messaging": "2.0.5",
+    "@lumino/polling": "2.1.6",
+    "@lumino/properties": "2.0.5",
+    "@lumino/signaling": "2.1.6",
+    "@lumino/virtualdom": "2.0.5"
+  }
+}

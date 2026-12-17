@@ -1,0 +1,35 @@
+# OxiRS Runtime Image (pre-built binary)
+# 二进制由 build.sh 预编译到 ontomind-agent/lib/oxirs/ 目录
+
+FROM ubuntu:24.04
+
+# 替换 Ubuntu 源为阿里云镜像（国内环境加速）
+RUN sed -i 's|archive.ubuntu.com|mirrors.aliyun.com|g' /etc/apt/sources.list.d/ubuntu.sources \
+    && sed -i 's|security.ubuntu.com|mirrors.aliyun.com|g' /etc/apt/sources.list.d/ubuntu.sources
+
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates libssl3 netcat-openbsd tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && ln -snf /usr/share/zoneinfo/Asia/Shanghai /etc/localtime \
+    && echo "Asia/Shanghai" > /etc/timezone \
+    && groupadd -r oxirs && useradd -r -g oxirs oxirs
+
+ENV TZ=Asia/Shanghai
+
+WORKDIR /app
+
+# 从预编译目录复制二进制文件
+# OXIRS_BIN_DIR 默认为 x86 路径，ARM 构建通过 --build-arg 覆盖为 oxirs-arm64
+ARG OXIRS_BIN_DIR=ontomind-agent/lib/oxirs
+# --chown/--chmod 在 COPY 时直接落属主与执行位，避免事后 chmod/chown 触发 copy-up
+# （copy-up 会把 ~38MB 二进制在 RUN 层重复存一份，白白多一层）。
+COPY --chown=oxirs:oxirs --chmod=+x ${OXIRS_BIN_DIR}/ /app/
+
+# 默认端口 50051 (gRPC)
+EXPOSE 50051
+
+USER oxirs
+
+# 启动 OxiRS gRPC 推理服务
+ENTRYPOINT ["/app/oxirs"]
+CMD ["serve-grpc", "--port", "50051", "--host", "0.0.0.0"]

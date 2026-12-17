@@ -1,0 +1,9 @@
+{
+  "mcp_servers": [
+    {
+      "type": "http",
+      "name": "ontomind-mcp",
+      "url": "http://ontomind-mcp:8101/mcp"
+    }
+  ]
+}

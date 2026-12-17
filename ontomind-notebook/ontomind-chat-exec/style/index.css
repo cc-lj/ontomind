@@ -1,0 +1,172 @@
+/* ============================================================
+   ontomind-chat-exec — Code block enhancement styles
+   ============================================================ */
+
+/* ---- Wrapper ---- */
+.ontomind-cb {
+  position: relative;
+  margin: 10px 0 44px 0;
+  border: 1px solid #e1e4e8;
+  border-radius: 6px;
+  overflow: visible;
+  background: #f6f8fa;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* ---- Code ---- */
+.ontomind-cb-code {
+  margin: 0 !important;
+  border-radius: 0 !important;
+  border: none !important;
+  background: #f6f8fa !important;
+}
+
+.ontomind-cb-code code {
+  background: transparent !important;
+}
+
+/* ---- Action buttons (bottom-right) ---- */
+.ontomind-cb-actions {
+  position: absolute;
+  bottom: -36px;
+  left: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ontomind-cb-act-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  font-size: 25px;
+  font-family: monospace;
+  color: #57606a;
+  cursor: pointer !important;
+  opacity: 0.55;
+  user-select: none;
+  border-radius: 3px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  outline: none;
+  transition: opacity 0.15s, background 0.15s;
+}
+
+.ontomind-cb-act-btn:hover:not(:disabled):not(.disabled) {
+  opacity: 1;
+  background: #d0d7de !important;
+}
+
+.ontomind-cb-act-btn:disabled,
+.ontomind-cb-act-btn.disabled {
+  opacity: 0.25;
+  cursor: not-allowed !important;
+  pointer-events: none;  /* Ensure no click events reach disabled buttons */
+}
+
+.ontomind-cb-act-btn:disabled:hover,
+.ontomind-cb-act-btn.disabled:hover {
+  background: transparent !important;
+}
+
+.ontomind-cb-act-btn.stop {
+  color: #cf222e;
+}
+
+/* ---- Output area ---- */
+.ontomind-cb-output {
+  max-height: 300px;
+  overflow: auto;
+  background: #f6f8fa;
+  color: #24292f;
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  padding: 8px 12px;
+  border-top: 1px solid #d0d7de;
+}
+
+.ontomind-cb-output pre {
+  margin: 0;
+  padding: 0;
+  background: transparent !important;
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* ---- Status line ---- */
+.ontomind-cb-status {
+  font-size: 11px;
+  margin-bottom: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid #d0d7de;
+  color: #57606a;
+}
+
+.ontomind-cb-status.running {
+  color: #0969da;
+}
+
+.ontomind-cb-status.done {
+  color: #1a7f37;
+}
+
+.ontomind-cb-status.error {
+  color: #cf222e;
+}
+
+/* ---- Output types ---- */
+.ontomind-cb-stdout {
+  color: #24292f;
+}
+
+.ontomind-cb-stderr {
+  color: #cf222e;
+  background: rgba(207, 34, 46, 0.06);
+}
+
+.ontomind-cb-error {
+  color: #cf222e;
+}
+
+.ontomind-cb-rich {
+  color: #24292f;
+  background: #fff;
+  padding: 8px;
+  border-radius: 4px;
+  border: 1px solid #d0d7de;
+}
+
+.ontomind-cb-rich img {
+  max-width: 100%;
+}
+
+.ontomind-cb-rich table {
+  border-collapse: collapse;
+  margin: 4px 0;
+}
+
+.ontomind-cb-rich td,
+.ontomind-cb-rich th {
+  border: 1px solid #444;
+  padding: 2px 8px;
+}
+
+/* ---- Truncation note ---- */
+.ontomind-cb-truncated {
+  color: #8b949e;
+  text-align: center;
+  padding: 6px;
+  font-style: italic;
+  border-top: 1px solid #333;
+  background: #252526;
+}

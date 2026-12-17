@@ -1,0 +1,17 @@
+[project]
+name = "ontomind-multimodal"
+version = "0.1.0"
+description = "OntoMind 多模知识服务 — LangGraph + Jena"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]",
+    "langgraph>=0.2.70",
+    "langgraph-checkpoint-postgres",
+    "langchain-core",
+    "langchain-openai",
+    "httpx",
+    "pydantic-settings",
+    "python-multipart",
+    "sse-starlette",
+]

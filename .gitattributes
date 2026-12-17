@@ -1,0 +1,2 @@
+# Force LF line endings for shell scripts (must be LF to work in Linux containers)
+*.sh text eol=lf

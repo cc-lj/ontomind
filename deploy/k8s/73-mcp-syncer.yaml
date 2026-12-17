@@ -1,0 +1,56 @@
+# mcp 同步器（notebook_syncer + polaris_sync）→ 独立单副本 Deployment，去重（§12.1 / D13）。
+# 与 mcp server 同镜像，但只开同步器、无 Service（HTTP 端口存在但不对外）。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-syncer
+  namespace: ontomind
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: mcp-syncer }
+  template:
+    metadata:
+      labels: { app: mcp-syncer }
+    spec:
+      securityContext:
+        seccompProfile: { type: Unconfined }
+      containers:
+        - name: mcp-syncer
+          image: ontomind/mcp:latest
+          imagePullPolicy: Always
+          env:
+            - name: MCP_SERVER_API_URL
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: MCP_SERVER_API_URL } }
+            - name: MCP_POLARIS_API_URL
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: MCP_POLARIS_API_URL } }
+            - name: MCP_POLARIS_REALM
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: MCP_POLARIS_REALM } }
+            - name: MCP_POLARIS_CLIENT_SECRET
+              valueFrom: { secretKeyRef: { name: polaris-secret, key: POLARIS_ROOT_SECRET } }
+            - name: MCP_DATABASE_URL
+              valueFrom: { secretKeyRef: { name: db-secret, key: MCP_DATABASE_URL } }
+            - name: MCP_DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-secret, key: MCP_DB_PASSWORD } }
+            - name: MCP_NOTEBOOKS_DIR
+              value: "/notebooks"
+            - name: MCP_MINIO_ENDPOINT
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: MCP_MINIO_ENDPOINT } }
+            - name: MCP_MINIO_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: MCP_MINIO_ACCESS_KEY } }
+            - name: MCP_MINIO_SECRET_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: MCP_MINIO_SECRET_KEY } }
+            - name: MCP_MINIO_BUCKET
+              valueFrom: { configMapKeyRef: { name: ontomind-config, key: MCP_MINIO_BUCKET } }
+            - name: MCP_NOTEBOOK_SYNC_ENABLED
+              value: "true"
+            - name: MCP_POLARIS_SYNC_ENABLED
+              value: "true"
+          volumeMounts:
+            - { name: notebooks, mountPath: /notebooks }
+          resources:
+            requests: { memory: 256Mi }
+            limits: { memory: 2Gi }
+      volumes:
+        - name: notebooks
+          persistentVolumeClaim: { claimName: notebooks-data }

@@ -1,0 +1,71 @@
+# 非敏感配置：服务地址、存储端点、开关项（对应 docs/DEPLOY.md 的「否/部分」列）。
+# 敏感项走 Secret（01-secrets.example.yaml → Sealed Secrets）。
+# 服务间调用一律 Service DNS，禁止硬编码 IP / 127.0.0.11。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ontomind-config
+  namespace: ontomind
+data:
+  # ---- 服务地址 ----
+  SERVER_API_URL: "http://server:17387/api/v1"
+  ONTOMIND_MCP_URL: "http://server:17387/mcp"
+  ONTOMIND_AGENT_URL: "http://agent:8000"
+  AGENT_SERVICE_URL: "http://agent:8000"
+  MCP_PLATFORM_SERVICE_URL: "http://mcp:8101"
+  MCP_SERVER_API_URL: "http://server:17387/api/v1"
+  MCP_POLARIS_API_URL: "http://polaris:8181/api/catalog/v1"
+  RAY_API_URL: "http://notebook:8265"
+  RAY_NOTEBOOK_EXECUTOR_URL: "http://notebook:8899"
+  RAY_MCP_API_URL: "http://mcp:8101/api/v1/mdp"
+  JUPYTERHUB_API_URL: "http://jupyterhub:8000/jupyter"
+
+  # ---- 数据库（app 按 HOST/PORT/DB 拼 JDBC URL，见 application-docker.yml）----
+  SPRING_DATASOURCE_HOST: "postgres-rw"
+  SPRING_DATASOURCE_PORT: "5432"
+  SPRING_DATASOURCE_DB: "ontomind"
+
+  # ---- Redis（主从 + Sentinel：设了 SENTINELS 则客户端走 master_for，见设计 §6.2）----
+  SPRING_DATA_REDIS_HOST: "redis"
+  SPRING_DATA_REDIS_PORT: "6379"
+  REDIS_MASTER_NAME: "ontomind-master"
+  # Sentinel 端点必须带 governing headless service 子域（redis-sentinel-0.redis-sentinel），
+  # 裸 pod 名 redis-sentinel-0 在客户端 pod 的搜索域（*.ontomind.svc.*）下解析不到。
+  REDIS_SENTINELS: "redis-sentinel-0.redis-sentinel:26379,redis-sentinel-1.redis-sentinel:26379,redis-sentinel-2.redis-sentinel:26379"
+
+  # ---- MinIO 对象存储 ----
+  FILE_STORAGE_MINIO_ENDPOINT: "http://ontomind-minio:9000"
+  FILE_STORAGE_MINIO_BUCKET: "ontomind-files"
+  FILE_STORAGE_MINIO_REGION: "us-east-1"
+  AGENT_MINIO_ENDPOINT: "http://ontomind-minio:9000"
+  AGENT_MINIO_BUCKET: "ontomind-files"
+  AGENT_MINIO_PREFIX: "agent-chat"
+  MCP_MINIO_ENDPOINT: "http://ontomind-minio:9000"
+  MCP_MINIO_BUCKET: "ontomind-files"
+  RAY_MINIO_ENDPOINT: "http://ontomind-minio:9000"
+  RAY_MINIO_BUCKET: "ontomind-files"
+
+  # ---- OxiRS 推理引擎 ----
+  OXIRS_GRPC_HOST: "oxirs"
+  OXIRS_GRPC_PORT: "50051"
+  OXIRS_ENABLED: "true"
+  OXIRS_BC_ENABLED: "true"
+  OXIRS_BATCH_MAX_TRIPLES: "3000000"
+  OXIRS_BATCH_MAX_BLOCK_BYTES: "1073741824"
+  OXIRS_FC_JENA_TIMEOUT: "300"
+
+  # ---- Polaris（relational-jdbc 无状态化）----
+  POLARIS_PERSISTENCE_TYPE: "relational-jdbc"
+  POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: "postgresql"
+  QUARKUS_DATASOURCE_DB_KIND: "postgresql"
+  QUARKUS_DATASOURCE_JDBC_URL: "jdbc:postgresql://postgres-rw:5432/polaris"
+  AWS_REGION: "us-east-1"
+  AWS_ENDPOINT_URL_S3: "http://ontomind-minio:9000"
+  POLARIS_AUTHENTICATION_TOKEN_BROKER_RSA_KEY_PAIR_PUBLIC_KEY_FILE: "/app/keys/public.key"
+  POLARIS_AUTHENTICATION_TOKEN_BROKER_RSA_KEY_PAIR_PRIVATE_KEY_FILE: "/app/keys/private.key"
+
+  # ---- 通用 ----
+  ENVIRONMENT: "production"
+  LOG_LEVEL: "INFO"
+  MCP_SECURITY_ENABLED: "true"
+  MCP_POLARIS_REALM: "POLARIS"

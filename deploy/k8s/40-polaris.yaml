@@ -1,0 +1,143 @@
+# Polaris → 无状态多副本 Deployment（relational-jdbc metadata 落 PG、S3 指 MinIO），设计 §6.5 / D12。
+# RSA 签名密钥从 polaris-secret 挂载 /app/keys（init-polaris.sh 生成 → 一次性迁入 Secret）。
+# bootstrap（建 realm + root 凭据）由独立 Job 跑一次，勿并发。
+apiVersion: v1
+kind: Service
+metadata:
+  name: polaris
+  namespace: ontomind
+spec:
+  selector: { app: polaris }
+  ports:
+    - { name: api, port: 8181, targetPort: 8181 }
+    - { name: mgmt, port: 8182, targetPort: 8182 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: polaris
+  namespace: ontomind
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: polaris }
+  template:
+    metadata:
+      labels: { app: polaris }
+    spec:
+      securityContext:
+        seccompProfile: { type: Unconfined }
+      containers:
+        - name: polaris
+          image: apache/polaris:1.5.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: POLARIS_PERSISTENCE_TYPE
+              value: "relational-jdbc"
+            - name: POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE
+              value: "postgresql"
+            - name: QUARKUS_DATASOURCE_DB_KIND
+              value: "postgresql"
+            - name: QUARKUS_DATASOURCE_JDBC_URL
+              value: "jdbc:postgresql://postgres-rw:5432/polaris"
+            - name: QUARKUS_DATASOURCE_USERNAME
+              valueFrom: { secretKeyRef: { name: db-secret, key: QUARKUS_DATASOURCE_USERNAME } }
+            - name: QUARKUS_DATASOURCE_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-secret, key: QUARKUS_DATASOURCE_PASSWORD } }
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: minio-secret, key: AWS_ACCESS_KEY_ID } }
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: minio-secret, key: AWS_SECRET_ACCESS_KEY } }
+            - name: AWS_REGION
+              value: "us-east-1"
+            - name: AWS_ENDPOINT_URL_S3
+              value: "http://ontomind-minio:9000"
+            - name: POLARIS_AUTHENTICATION_TOKEN_BROKER_RSA_KEY_PAIR_PUBLIC_KEY_FILE
+              value: "/app/keys/public.key"
+            - name: POLARIS_AUTHENTICATION_TOKEN_BROKER_RSA_KEY_PAIR_PRIVATE_KEY_FILE
+              value: "/app/keys/private.key"
+          ports:
+            - { containerPort: 8181 }
+            - { containerPort: 8182 }
+          volumeMounts:
+            - name: keys
+              mountPath: /app/keys
+              readOnly: true
+          readinessProbe:
+            httpGet: { path: /q/health, port: 8182 }
+            initialDelaySeconds: 120
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /q/health, port: 8182 }
+            initialDelaySeconds: 120
+            periodSeconds: 30
+          resources:
+            requests: { memory: 512Mi }
+            limits: { memory: 1536Mi }
+      volumes:
+        - name: keys
+          secret:
+            secretName: polaris-secret
+            items:
+              - { key: public.key, path: public.key }
+              - { key: private.key, path: private.key }
+---
+# 一次性 bootstrap Job：建 realm + root + service_admin（polaris_schema.entities 已存在则跳过）。
+# 依赖：postgres-init Job 已建 polaris 库、polaris-secret 已有 RSA 密钥 + POLARIS_ROOT_SECRET。
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: polaris-bootstrap
+  namespace: ontomind
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      restartPolicy: OnFailure
+      initContainers:
+        - name: check-realm
+          image: postgres:16-alpine
+          env:
+            - name: PGPASSWORD
+              valueFrom: { secretKeyRef: { name: db-secret, key: password } }
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              if psql -h postgres-rw -U ontomind -d polaris -tAc "SELECT to_regclass('polaris_schema.entities') IS NOT NULL" | grep -q '^t$'; then
+                touch /bootstrap/skip
+              fi
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /bootstrap
+      containers:
+        - name: bootstrap
+          image: apache/polaris-admin-tool:1.5.0
+          env:
+            - name: POLARIS_PERSISTENCE_TYPE
+              value: "relational-jdbc"
+            - name: POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE
+              value: "postgresql"
+            - name: QUARKUS_DATASOURCE_DB_KIND
+              value: "postgresql"
+            - name: QUARKUS_DATASOURCE_JDBC_URL
+              value: "jdbc:postgresql://postgres-rw:5432/polaris"
+            - name: QUARKUS_DATASOURCE_USERNAME
+              valueFrom: { secretKeyRef: { name: db-secret, key: QUARKUS_DATASOURCE_USERNAME } }
+            - name: QUARKUS_DATASOURCE_PASSWORD
+              valueFrom: { secretKeyRef: { name: db-secret, key: QUARKUS_DATASOURCE_PASSWORD } }
+            - name: POLARIS_REALM
+              value: "POLARIS"
+            - name: POLARIS_ROOT_SECRET
+              valueFrom: { secretKeyRef: { name: polaris-secret, key: POLARIS_ROOT_SECRET } }
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              if [ -f /bootstrap/skip ]; then echo "realm 已 bootstrap，跳过"; exit 0; fi
+              # 等价 docker run apache/polaris-admin-tool bootstrap -r REALM -c "REALM,root,SECRET"
+              exec polaris-admin-tool bootstrap -r "$POLARIS_REALM" -c "$POLARIS_REALM,root,$POLARIS_ROOT_SECRET"
+          volumeMounts:
+            - name: bootstrap
+              mountPath: /bootstrap
+      volumes:
+        - name: bootstrap
+          emptyDir: {}

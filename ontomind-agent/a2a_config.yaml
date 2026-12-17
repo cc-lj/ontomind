@@ -1,0 +1,74 @@
+# OntoMind A2A 协议配置文件
+# 路径: ~/.hermes/a2a_config.yaml
+# 通过 A2A 服务配置界面管理，也可手动编辑
+
+a2a:
+  enabled: true
+  protocol_version: "1.0.0"
+
+  # ── 服务端暴露 ──────────────────────────
+  server:
+    host: "0.0.0.0"
+    port: 19100
+    rpc_path: "/a2a"
+    card_path: "/.well-known/agent-card.json"
+    signCard: false  # JWS 签名（跨组织接入建议开启）
+
+    agent:
+      name: "OntoMind 本体智能体"
+      version: "1.0.0"
+      description: "提供本体知识查询、构建、推理验证能力，支持多智能体协同访问"
+      url: "http://localhost:19100"
+      documentationUrl: ""
+      provider:
+        organization: "OntoMind"
+        url: "http://localhost:19100"
+        contactEmail: ""
+      capabilities:
+        streaming: true
+        pushNotifications: false
+        extendedAgentCard: false
+      defaultInputModes:
+        - "text"
+      defaultOutputModes:
+        - "text"
+
+    security:
+      auth_method: bearer  # bearer | apiKey | oauth2
+      bearer:
+        token_endpoint: "/a2a/auth/token"
+        token_ttl: 3600
+      apiKey: {}
+      oauth2: {}
+      allowed_callers: []
+
+    # ── 已发布资源（对外暴露 + 上下文收口）──────────
+    # publishedInstanceBases: []   # 已发布本体实例库 ID（空=全部）
+    # publishedDatasources: []     # 已发布数据库（数据源名称）；空=不限制，非空=只收口到这些库
+    # publishedMcpServers: []      # 已发布外部 MCP 服务名称；空=挂载全部，非空=只挂载这些
+
+  # ── 客户端接入 ──────────────────────────
+  clients: []
+  #   - id: "example-platform"
+  #     name: "示例 Agent 平台"
+  #     enabled: true
+  #     discovery:
+  #       mode: wellknown   # wellknown | registry | paste
+  #       cardUrl: "https://example.internal.com"
+  #     auth:
+  #       type: bearer       # bearer | apiKey | oauth2
+  #       bearerToken: "${A2A_TOKEN}"
+  #     capabilities:
+  #       allowedSkills: ["hermes-agent"]
+  #       verifyCardSignature: false
+  #     policy:
+  #       streaming: true
+  #       timeoutMs: 30000
+  #       retry: 3
+  #       contextSharing: session
+
+  # ── 公共策略 ────────────────────────────
+  policy:
+    maxConcurrency: 5
+    heartbeatSec: 30
+    taskTTL: 86400
